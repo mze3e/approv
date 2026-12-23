@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
 
 import bcrypt
 import pytest
+import yaml
+from fastapi import HTTPException
 
 from api import auth
+from api.routers.admin_router import _check_definition
+from approv.access import can_act
 from approv.db import db_manager
 from approv.engine import WorkflowEngine
 from approv.passwords import verify_password
@@ -242,3 +247,25 @@ def test_mutex_reject_is_refused_when_something_else_matched():
                 predicate("action", "reject"), predicate("flag", None)]}}}
     with pytest.raises(ValueError, match="no reject path"):
         run_reject(step)
+
+
+@pytest.mark.parametrize("role", [False, 0, "", {}])
+def test_empty_but_wrong_role_values_are_refused(role):
+    definition = yaml.safe_dump({"workflow": {"start": {"class": "Simple", "role": role}}})
+    with pytest.raises(HTTPException):
+        _check_definition(definition, None)
+    assert not can_act({"role": role}, [], True)
+
+
+def test_snapshot_with_only_an_inactive_admin_role_is_refused(api, tmp_path):
+    db = db_manager
+    db.execute_write("UPDATE roles SET is_active = 0 WHERE role_name = 'ADMIN'")
+    snapshot = tmp_path / "snapshot.db"
+    source, target = db.get_connection(), sqlite3.connect(snapshot)
+    source.backup(target)
+    source.close()
+    target.close()
+    db.execute_write("UPDATE roles SET is_active = 1 WHERE role_name = 'ADMIN'")
+    with pytest.raises(ValueError, match="no active administrator"):
+        db._load_from_file(str(snapshot))
+    assert db.execute_read("SELECT is_active FROM roles WHERE role_name = 'ADMIN'")[0]["is_active"]

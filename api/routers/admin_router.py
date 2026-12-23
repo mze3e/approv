@@ -52,7 +52,9 @@ def _check_definition(workflow_yaml: str | None, form_yaml: str | None) -> dict 
             for name, step in steps.items():
                 if not isinstance(step, dict) or "class" not in step:
                     raise ValueError(f"Step '{name}' needs a class")
-                roles = step.get("role") or []
+                roles = step.get("role")
+                if roles is None:
+                    roles = []
                 if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
                     raise ValueError(f"Step '{name}' needs 'role' to be a list of role names")
                 target = step.get("on_reject")

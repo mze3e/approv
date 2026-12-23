@@ -12,7 +12,9 @@ def step_config(workflow_config: dict, status: str) -> dict:
 
 def can_act(step: dict, user_roles: list[str], is_starter: bool) -> bool:
     """A step with roles accepts any of them; without roles, only the starter."""
-    roles = step.get("role") or []
+    roles = step.get("role")
+    if roles is None:
+        roles = []
     if not isinstance(roles, list):
         return False  # malformed: nobody may act until the definition is fixed
     if roles:

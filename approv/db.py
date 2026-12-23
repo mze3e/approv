@@ -178,7 +178,7 @@ class DatabaseManager:
                 """SELECT COUNT(*) FROM users u
                    JOIN user_roles ur ON ur.user_id = u.user_id
                    JOIN roles r ON r.role_id = ur.role_id
-                   WHERE r.role_name = ? AND u.is_active = 1""",
+                   WHERE r.role_name = ? AND r.is_active = 1 AND u.is_active = 1""",
                 (ADMIN_ROLE,),
             ).fetchone()[0]
             if not admins:
