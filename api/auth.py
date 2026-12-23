@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import tempfile
 from datetime import datetime, timedelta, timezone
 
 from jose import JWTError, jwt
@@ -21,18 +22,26 @@ def secret_key() -> str:
     if key:
         return key
     path = f"{db_manager.db_path}.secret"
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        pass
-    else:
-        with os.fdopen(fd, "w") as f:
-            f.write(secrets.token_hex(32))
+    if not os.path.exists(path):
+        _create_secret(path)
     with open(path) as f:
         key = f.read().strip()
     if not key:
         raise RuntimeError(f"Secret key file is empty: {path}")
     return key
+
+
+def _create_secret(path: str) -> None:
+    """Write the key elsewhere, then link it into place so no reader sees half of it."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)))  # mode 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(32))
+        os.link(tmp, path)
+    except FileExistsError:
+        pass  # another request got there first
+    finally:
+        os.remove(tmp)
 
 
 def create_access_token(user_id: int, username: str, roles: list[str]) -> str:

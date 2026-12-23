@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import yaml
 from fastapi import APIRouter, Depends, Query
 
@@ -10,6 +12,8 @@ from api.schemas import TaskItem
 from approv.access import can_act_on_instance
 from approv.db import DatabaseManager
 from approv.models import UserContext
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -35,10 +39,16 @@ def get_pending_tasks(
     pending = []
     for row in rows:
         source = row.pop("workflow_yaml")
-        if source not in configs:
-            configs[source] = yaml.safe_load(source)
         instance = {**row, "started_by": row.pop("starter_id")}
-        if can_act_on_instance(configs[source], instance, current_user):
+        try:
+            if source not in configs:
+                configs[source] = yaml.safe_load(source)
+            waiting = can_act_on_instance(configs[source], instance, current_user)
+        except Exception:
+            # One broken definition must not hide everyone else's tasks.
+            logger.exception("Cannot read the workflow for case %s", row["instance_id"])
+            continue
+        if waiting:
             pending.append(TaskItem(**row))
     return pending
 

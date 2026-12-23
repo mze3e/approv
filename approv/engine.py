@@ -13,7 +13,7 @@ from datetime import datetime
 from approv.access import can_act, step_config as get_step
 
 from approv.models import AuditEntry, WorkflowState
-from approv.steps import STEP_REGISTRY
+from approv.steps import STEP_REGISTRY, evaluate_condition
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +77,8 @@ class WorkflowEngine:
         if action not in actions:
             raise ValueError(f"Unknown action: {action}")
         reject_target = step.get("on_reject")
-        if action == "reject" and not reject_target and not self._tests_action(step):
+        submitted = {**self.form_data, **form_data, "action": action}
+        if action == "reject" and not reject_target and not self._matches_action(step, submitted):
             raise ValueError(f"Step '{self.current_status}' has no reject path")
 
         role = self.acting_role(step, user_roles)
@@ -131,11 +132,23 @@ class WorkflowEngine:
         return (matched or user_roles or [""])[0]
 
     @staticmethod
-    def _tests_action(step: dict) -> bool:
-        return any(
-            isinstance(c, dict) and c.get("attribute") == "action"
-            for c in step.get("conditions", {}).values()
-        )
+    def _matches_action(step: dict, data: dict) -> bool:
+        """Whether the branch that would run for ``data`` depends on the action."""
+
+        def holds(c: dict) -> bool:
+            return evaluate_condition(c["operator"], data.get(c["attribute"]), c["value"])
+
+        if step.get("class") in ("MultiChoice", "MutexChoice"):
+            combine = all if step["class"] == "MultiChoice" else any
+            for group in step.get("condition_groups", {}).values():
+                conditions = group.get("conditions", [])
+                if combine(holds(c) for c in conditions):
+                    return any(c["attribute"] == "action" and holds(c) for c in conditions)
+        elif step.get("class") == "ExclusiveChoice":
+            for name, c in step.get("conditions", {}).items():
+                if name != "default" and holds(c):
+                    return c["attribute"] == "action"
+        return False
 
     def get_next_assigned_role(self) -> str | None:
         """Determine which role needs to act on the current step."""

@@ -147,12 +147,12 @@ class RESTCall:
             response.raise_for_status()
             if "response_field" in self.config:
                 form_data[self.config["response_field"]] = response.json()
-            return self.config["outputs"][0], f"RESTCall {method} {url} returned {response.status_code}"
+            return self.config["outputs"][0], f"RESTCall returned {response.status_code}"
         except Exception as e:
             logger.error(f"RESTCall failed: {e}")
             if "error_output" in self.config:
-                return self.config["error_output"], f"RESTCall failed: {e}"
-            return self.config["outputs"][0], f"RESTCall failed (continuing): {e}"
+                return self.config["error_output"], "RESTCall failed"
+            return self.config["outputs"][0], "RESTCall failed (continuing)"
 
 
 class EmailNotify:
@@ -200,7 +200,7 @@ class EmailNotify:
             return self.config["outputs"][0], f"Email sent to {recipient}"
         except Exception as e:
             logger.error(f"EmailNotify failed: {e}")
-            return self.config["outputs"][0], f"EmailNotify failed (continuing): {e}"
+            return self.config["outputs"][0], "EmailNotify failed (continuing)"
 
 
 class SMSNotify:
@@ -233,7 +233,7 @@ class SMSNotify:
                 return self.config["outputs"][0], f"SMS sent to {recipient}"
             except Exception as e:
                 logger.error(f"SMSNotify failed: {e}")
-                return self.config["outputs"][0], f"SMSNotify failed (continuing): {e}"
+                return self.config["outputs"][0], "SMSNotify failed (continuing)"
         else:
             logger.info(f"SMS (simulated): to={recipient}, message={message}")
             return self.config["outputs"][0], f"SMS sent to {recipient} (simulated)"

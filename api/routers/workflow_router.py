@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections import defaultdict
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -18,6 +20,9 @@ from approv.models import UserContext
 from approv.validation import ValidationService
 
 router = APIRouter()
+
+
+_case_locks: defaultdict[int, threading.Lock] = defaultdict(threading.Lock)
 
 
 def _load_instance(db: DatabaseManager, instance_id: int) -> dict:
@@ -139,6 +144,13 @@ def submit_action(
     current_user: UserContext = Depends(get_current_user),
     db: DatabaseManager = Depends(get_db),
 ):
+    # Steps can send requests, mail and texts, so actions on one case take turns.
+    # This covers one API process.
+    with _case_locks[instance_id]:
+        return _run_action(instance_id, req, current_user, db)
+
+
+def _run_action(instance_id: int, req: ActionRequest, current_user: UserContext, db: DatabaseManager):
     instance = _load_instance(db, instance_id)
 
     if instance.get("completed_at"):
@@ -190,9 +202,13 @@ def submit_action(
             """UPDATE workflow_instances
                SET current_status = ?, form_data = ?, assigned_role = ?, updated_at = datetime('now'),
                    completed_at = CASE WHEN ? = 'stop' THEN datetime('now') END
-               WHERE instance_id = ? AND current_status = ? AND form_data = ? AND completed_at IS NULL""",
+               WHERE instance_id = ? AND current_status = ? AND form_data = ? AND completed_at IS NULL
+                 AND EXISTS (SELECT 1 FROM workflow_definitions d
+                             WHERE d.wf_def_id = workflow_instances.wf_def_id
+                               AND d.workflow_yaml = ? AND d.form_yaml = ?)""",
             (state.current_status, json.dumps(state.form_data), assigned_role, state.current_status,
-             instance_id, instance["current_status"], instance["form_data"]),
+             instance_id, instance["current_status"], instance["form_data"],
+             instance["workflow_yaml"], instance["form_yaml"]),
         )
         if updated.rowcount != 1:
             raise HTTPException(status_code=409, detail="This workflow changed while you were working. Reload it.")

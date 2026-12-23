@@ -13,7 +13,8 @@ from pathlib import Path
 
 import yaml
 
-from approv.passwords import hash_password, verify_password
+from approv.access import ADMIN_ROLE
+from approv.passwords import hash_password, password_problem, verify_password
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,15 @@ class DatabaseManager:
             missing = REQUIRED_TABLES - tables
             if check != "ok" or missing:
                 raise ValueError(f"Not a usable ApproV database (missing: {sorted(missing)})")
+            admins = source.execute(
+                """SELECT COUNT(*) FROM users u
+                   JOIN user_roles ur ON ur.user_id = u.user_id
+                   JOIN roles r ON r.role_id = ur.role_id
+                   WHERE r.role_name = ? AND u.is_active = 1""",
+                (ADMIN_ROLE,),
+            ).fetchone()[0]
+            if not admins:
+                raise ValueError("This database has no active administrator")
             with _write_lock:
                 target = self.get_connection()
                 try:
@@ -343,6 +353,8 @@ def _create_user(conn, username: str, password: str, email: str = "", phone: str
 def _seed_admin(conn: sqlite3.Connection, admin_role_id: int):
     """Create the single first-run account."""
     password = os.environ.get("APPROV_ADMIN_PASSWORD")
+    if password and password_problem(password):
+        raise ValueError(f"APPROV_ADMIN_PASSWORD: {password_problem(password)}")
     if not password:
         password = secrets.token_urlsafe(16)
         logger.warning("Created user 'admin' with password: %s  (shown only once)", password)

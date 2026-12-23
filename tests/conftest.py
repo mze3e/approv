@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import bcrypt
 import pytest
 from fastapi.testclient import TestClient
@@ -41,6 +43,7 @@ class Api:
 def _start_app(tmp_path, monkeypatch, demo: bool):
     path = str(tmp_path / "approv.db")
     monkeypatch.setenv("APPROV_DB_PATH", path)
+    monkeypatch.setenv("APPROV_CONFIG_DIR", str(Path(__file__).resolve().parents[1] / "config"))
     monkeypatch.setattr(db_manager, "db_path", path)
     monkeypatch.delenv("APPROV_SECRET_KEY", raising=False)
     monkeypatch.delenv("APPROV_ADMIN_PASSWORD", raising=False)
