@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import os
+
+import yaml
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import Response
 
-from api.auth import hash_password
-from api.dependencies import get_current_user, get_db
+from api.dependencies import get_current_user, get_db, require_admin
 from api.schemas import (
     RoleCreateRequest,
     RoleResponse,
@@ -22,10 +22,51 @@ from api.schemas import (
     WorkflowDefinitionResponse,
     WorkflowDefinitionUpdateRequest,
 )
+from approv.access import ADMIN_ROLE
 from approv.db import DatabaseManager
+from approv.passwords import MAX_PASSWORD_BYTES, hash_password
 from approv.models import UserContext
 
 router = APIRouter()
+
+
+def _check_password(password: str):
+    if not 8 <= len(password.encode("utf-8")) <= MAX_PASSWORD_BYTES:
+        raise HTTPException(status_code=422, detail="Password must be 8 to 72 characters")
+
+
+def _check_definition(workflow_yaml: str | None, form_yaml: str | None) -> dict | None:
+    """Reject definitions that cannot run. Returns the parsed workflow steps."""
+    steps = None
+    try:
+        if form_yaml is not None:
+            form = yaml.safe_load(form_yaml)
+            if not isinstance(form, dict) or not isinstance(form.get("form"), dict):
+                raise ValueError("Form YAML needs a 'form' section")
+        if workflow_yaml is not None:
+            config = yaml.safe_load(workflow_yaml)
+            steps = config.get("workflow") if isinstance(config, dict) else None
+            if not isinstance(steps, dict) or "start" not in steps:
+                raise ValueError("Workflow YAML needs a 'workflow' section with a 'start' step")
+            for name, step in steps.items():
+                if not isinstance(step, dict) or "class" not in step:
+                    raise ValueError(f"Step '{name}' needs a class")
+                target = step.get("on_reject")
+                if target and target != "stop" and target not in steps:
+                    raise ValueError(f"Step '{name}' rejects to unknown step '{target}'")
+    except (yaml.YAMLError, ValueError) as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    return steps
+
+
+def _admin_count(db: DatabaseManager, excluding_user: int) -> int:
+    return db.execute_read_one(
+        """SELECT COUNT(*) AS n FROM users u
+           JOIN user_roles ur ON ur.user_id = u.user_id
+           JOIN roles r ON r.role_id = ur.role_id
+           WHERE r.role_name = ? AND u.is_active = 1 AND u.user_id != ?""",
+        (ADMIN_ROLE, excluding_user),
+    )["n"]
 
 
 # --- Workflow Definitions ---
@@ -43,7 +84,7 @@ def list_workflow_definitions(
 @router.get("/workflow-definitions/{wf_def_id}", response_model=WorkflowDefinitionDetail)
 def get_workflow_definition(
     wf_def_id: int,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     row = db.execute_read_one("SELECT * FROM workflow_definitions WHERE wf_def_id = ?", (wf_def_id,))
@@ -55,9 +96,10 @@ def get_workflow_definition(
 @router.post("/workflow-definitions", response_model=WorkflowDefinitionResponse)
 def create_workflow_definition(
     req: WorkflowDefinitionCreateRequest,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
+    _check_definition(req.workflow_yaml, req.form_yaml)
     wf_def_id = db.execute_write(
         "INSERT INTO workflow_definitions (name, description, workflow_yaml, form_yaml, seed_data_json) VALUES (?, ?, ?, ?, ?)",
         (req.name, req.description, req.workflow_yaml, req.form_yaml, req.seed_data_json),
@@ -69,12 +111,23 @@ def create_workflow_definition(
 def update_workflow_definition(
     wf_def_id: int,
     req: WorkflowDefinitionUpdateRequest,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     existing = db.execute_read_one("SELECT * FROM workflow_definitions WHERE wf_def_id = ?", (wf_def_id,))
     if not existing:
         raise HTTPException(status_code=404, detail="Workflow definition not found")
+
+    steps = _check_definition(req.workflow_yaml, req.form_yaml)
+    if steps is not None:
+        # Open cases must still find the step they are waiting on.
+        waiting = db.execute_read(
+            "SELECT DISTINCT current_status FROM workflow_instances WHERE wf_def_id = ? AND completed_at IS NULL",
+            (wf_def_id,),
+        )
+        missing = sorted({r["current_status"] for r in waiting} - set(steps) - {"stop"})
+        if missing:
+            raise HTTPException(status_code=409, detail=f"Open workflows are waiting on removed steps: {missing}")
 
     updates = []
     params = []
@@ -101,7 +154,7 @@ def update_workflow_definition(
 
 @router.get("/users", response_model=list[UserInfo])
 def list_users(
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     users = db.execute_read("SELECT user_id, username, email FROM users WHERE is_active = 1 ORDER BY user_id")
@@ -123,9 +176,10 @@ def list_users(
 @router.post("/users", response_model=UserInfo)
 def create_user(
     req: UserCreateRequest,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
+    _check_password(req.password)
     password_hash = hash_password(req.password)
     user_id = db.execute_write(
         "INSERT INTO users (username, email, phone, password_hash) VALUES (?, ?, ?, ?)",
@@ -147,12 +201,21 @@ def create_user(
 def update_user(
     user_id: int,
     req: UserUpdateRequest,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     existing = db.execute_read_one("SELECT * FROM users WHERE user_id = ?", (user_id,))
     if not existing:
         raise HTTPException(status_code=404, detail="User not found")
+
+    if req.password is not None:
+        _check_password(req.password)
+    drops_admin = req.is_active is False
+    if req.role_ids is not None:
+        admin = db.execute_read_one("SELECT role_id FROM roles WHERE role_name = ?", (ADMIN_ROLE,))
+        drops_admin = drops_admin or admin["role_id"] not in req.role_ids
+    if drops_admin and _admin_count(db, excluding_user=user_id) == 0:
+        raise HTTPException(status_code=409, detail="This is the last active administrator")
 
     updates = []
     params = []
@@ -193,7 +256,7 @@ def update_user(
 
 @router.get("/roles", response_model=list[RoleResponse])
 def list_roles(
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     roles = db.execute_read("SELECT role_id, role_name, description FROM roles WHERE is_active = 1 ORDER BY role_id")
@@ -215,7 +278,7 @@ def list_roles(
 @router.post("/roles", response_model=RoleResponse)
 def create_role(
     req: RoleCreateRequest,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     role_id = db.execute_write(
@@ -237,7 +300,7 @@ def create_role(
 
 @router.post("/db/backup")
 def backup_to_s3(
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     bucket = os.environ.get("APPROV_S3_BUCKET")
@@ -249,7 +312,7 @@ def backup_to_s3(
 
 @router.get("/db/export")
 def export_database(
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     data = db.export_db()
@@ -263,27 +326,36 @@ def export_database(
 @router.post("/db/import")
 async def import_database(
     file: UploadFile = File(...),
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     contents = await file.read()
-    db.import_db(contents)
+    try:
+        db.import_db(contents)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return {"message": "Database imported successfully"}
 
 
 @router.post("/db/restore")
 def restore_from_s3(
     req: S3RestoreRequest,
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
-    db.restore_from_s3(req.bucket, req.key)
+    prefix = os.environ.get("APPROV_S3_PREFIX", "backups/approv")
+    if req.bucket != os.environ.get("APPROV_S3_BUCKET") or not req.key.startswith(f"{prefix}/"):
+        raise HTTPException(status_code=400, detail="Only backups from the configured bucket can be restored")
+    try:
+        db.restore_from_s3(req.bucket, req.key)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return {"message": f"Database restored from {req.key}"}
 
 
 @router.get("/db/backups")
 def list_s3_backups(
-    current_user: UserContext = Depends(get_current_user),
+    current_user: UserContext = Depends(require_admin),
     db: DatabaseManager = Depends(get_db),
 ):
     bucket = os.environ.get("APPROV_S3_BUCKET")

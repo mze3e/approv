@@ -50,6 +50,15 @@ class FormSpecBuilder:
             actions=actions,
         )
 
+    def editable_values(self, values: dict, user_roles: list[str]) -> dict:
+        """Keep only the values for form fields these roles may edit."""
+        return {
+            name: value
+            for name, value in values.items()
+            if name in self.form_fields
+            and not self._is_disabled(name, self.form_fields[name], user_roles)
+        }
+
     def _build_field_spec(
         self,
         field_name: str,

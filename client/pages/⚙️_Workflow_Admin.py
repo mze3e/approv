@@ -17,6 +17,10 @@ if "token" not in st.session_state or not st.session_state.token:
 client: ApprovClient = st.session_state.api_client
 client.token = st.session_state.token
 
+if "ADMIN" not in st.session_state.user.get("roles", []):
+    st.warning("Administrators only.")
+    st.stop()
+
 st.title("⚙️ Workflow Administration")
 
 # List definitions

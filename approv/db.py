@@ -4,16 +4,25 @@ import sqlite3
 import os
 import json
 import logging
+import secrets
+import tempfile
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 import yaml
-import bcrypt
+
+from approv.passwords import hash_password, verify_password
 
 logger = logging.getLogger(__name__)
 
 _write_lock = threading.Lock()
+
+REQUIRED_TABLES = {
+    "users", "roles", "user_roles", "permissions", "role_permissions",
+    "workflow_definitions", "workflow_instances", "audit_trail",
+}
 
 
 class DatabaseManager:
@@ -67,6 +76,21 @@ class DatabaseManager:
         finally:
             conn.close()
 
+    @contextmanager
+    def transaction(self):
+        """Run several statements atomically; rolls back on any error."""
+        with _write_lock:
+            conn = self.get_connection()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
     # --- Backup / Export / Import ---
 
     def backup_to_file(self, backup_path: str):
@@ -84,26 +108,22 @@ class DatabaseManager:
         import boto3
 
         prefix = prefix or os.environ.get("APPROV_S3_PREFIX", "backups/approv")
-        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        backup_path = f"/tmp/approv_backup_{timestamp}.db"
-        self.backup_to_file(backup_path)
-        try:
-            s3 = boto3.client("s3")
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S_%f")
+        with tempfile.TemporaryDirectory() as tmp:
+            backup_path = os.path.join(tmp, "backup.db")
+            self.backup_to_file(backup_path)
             key = f"{prefix}/approv_{timestamp}.db"
-            s3.upload_file(backup_path, bucket, key)
-            return key
-        finally:
-            if os.path.exists(backup_path):
-                os.remove(backup_path)
+            boto3.client("s3").upload_file(backup_path, bucket, key)
+        return key
 
     def restore_from_s3(self, bucket: str, key: str):
-        """Download a backup from S3 and replace current DB."""
+        """Download a backup from S3 and load it into the current DB."""
         import boto3
 
-        s3 = boto3.client("s3")
-        restore_path = f"{self.db_path}.restore"
-        s3.download_file(bucket, key, restore_path)
-        os.replace(restore_path, self.db_path)
+        with tempfile.TemporaryDirectory() as tmp:
+            restore_path = os.path.join(tmp, "restore.db")
+            boto3.client("s3").download_file(bucket, key, restore_path)
+            self._load_from_file(restore_path)
 
     def list_s3_backups(self, bucket: str, prefix: str | None = None) -> list[dict]:
         """List available backups in S3."""
@@ -123,21 +143,44 @@ class DatabaseManager:
 
     def export_db(self) -> bytes:
         """Return DB file bytes for download."""
-        backup_path = f"/tmp/approv_export_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.db"
-        self.backup_to_file(backup_path)
-        try:
+        with tempfile.TemporaryDirectory() as tmp:
+            backup_path = os.path.join(tmp, "export.db")
+            self.backup_to_file(backup_path)
             with open(backup_path, "rb") as f:
                 return f.read()
-        finally:
-            if os.path.exists(backup_path):
-                os.remove(backup_path)
 
     def import_db(self, db_bytes: bytes):
-        """Replace current DB with uploaded file."""
-        import_path = f"{self.db_path}.import"
-        with open(import_path, "wb") as f:
-            f.write(db_bytes)
-        os.replace(import_path, self.db_path)
+        """Replace the current data with an uploaded database."""
+        with tempfile.TemporaryDirectory() as tmp:
+            import_path = os.path.join(tmp, "import.db")
+            with open(import_path, "wb") as f:
+                f.write(db_bytes)
+            self._load_from_file(import_path)
+
+    def _load_from_file(self, path: str):
+        """Check ``path`` is a sound ApproV database, then copy it over the live one.
+
+        The SQLite backup API is used because replacing the file underneath an
+        open write-ahead log can corrupt it. Raises ``ValueError`` if unsound.
+        """
+        source = sqlite3.connect(path)
+        try:
+            try:
+                check = source.execute("PRAGMA integrity_check").fetchone()[0]
+                tables = {r[0] for r in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            except sqlite3.DatabaseError as e:
+                raise ValueError(f"Not a SQLite database: {e}") from e
+            missing = REQUIRED_TABLES - tables
+            if check != "ok" or missing:
+                raise ValueError(f"Not a usable ApproV database (missing: {sorted(missing)})")
+            with _write_lock:
+                target = self.get_connection()
+                try:
+                    source.backup(target)
+                finally:
+                    target.close()
+        finally:
+            source.close()
 
 
 def init_db(db_manager: DatabaseManager, config_dir: str | None = None):
@@ -226,6 +269,8 @@ def init_db(db_manager: DatabaseManager, config_dir: str | None = None):
         user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if user_count == 0:
             _seed_data(conn, config_dir)
+        else:
+            _warn_default_passwords(conn)
 
         # Seed workflow definition from config if empty
         wf_count = conn.execute("SELECT COUNT(*) FROM workflow_definitions").fetchone()[0]
@@ -281,27 +326,57 @@ def _seed_data(conn: sqlite3.Connection, config_dir: str):
                 (role_id, perm_id),
             )
 
-    # Insert users
-    user_map = {}  # username -> user_id
-    for username, user_data in data.get("User", {}).items():
-        # Default password is lowercase username
-        password_hash = bcrypt.hashpw(username.lower().encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
-        conn.execute(
-            "INSERT OR IGNORE INTO users (username, email, phone, password_hash) VALUES (?, ?, ?, ?)",
-            (username, user_data.get("email", ""), user_data.get("phone", ""), password_hash),
-        )
-        row = conn.execute("SELECT user_id FROM users WHERE username = ?", (username,)).fetchone()
-        user_map[username] = row[0]
+    if os.environ.get("APPROV_SEED_DEMO") == "1":
+        _seed_demo_users(conn, data, role_map)
+    else:
+        _seed_admin(conn, role_map["ADMIN"])
 
-    # Link users to roles
+
+def _create_user(conn, username: str, password: str, email: str = "", phone: str = "") -> int:
+    cur = conn.execute(
+        "INSERT INTO users (username, email, phone, password_hash) VALUES (?, ?, ?, ?)",
+        (username, email, phone, hash_password(password)),
+    )
+    return cur.lastrowid
+
+
+def _seed_admin(conn: sqlite3.Connection, admin_role_id: int):
+    """Create the single first-run account."""
+    password = os.environ.get("APPROV_ADMIN_PASSWORD")
+    if not password:
+        password = secrets.token_urlsafe(16)
+        logger.warning("Created user 'admin' with password: %s  (shown only once)", password)
+    user_id = _create_user(conn, "admin", password)
+    conn.execute("INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)", (user_id, admin_role_id))
+
+
+def _seed_demo_users(conn: sqlite3.Connection, data: dict, role_map: dict):
+    """Sample users whose passwords are their lowercase usernames. Demo only."""
+    logger.warning("APPROV_SEED_DEMO=1: sample users have guessable passwords")
+    user_map = {
+        username: _create_user(conn, username, username.lower(), info.get("email", ""), info.get("phone", ""))
+        for username, info in data.get("User", {}).items()
+    }
     for role_name, role_data in data.get("Role", {}).items():
-        role_id = role_map[role_name]
         for username in role_data.get("Users", []):
             if username in user_map:
                 conn.execute(
                     "INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)",
-                    (user_map[username], role_id),
+                    (user_map[username], role_map[role_name]),
                 )
+
+
+def _warn_default_passwords(conn: sqlite3.Connection):
+    """Earlier versions seeded passwords equal to the lowercase username."""
+    if os.environ.get("APPROV_SEED_DEMO") == "1":
+        return
+    weak = [
+        row["username"]
+        for row in conn.execute("SELECT username, password_hash FROM users WHERE is_active = 1")
+        if verify_password(row["username"].lower(), row["password_hash"])
+    ]
+    if weak:
+        logger.warning("Change the default password for: %s", ", ".join(weak))
 
 
 def _seed_workflow_definition(conn: sqlite3.Connection, config_dir: str):

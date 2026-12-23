@@ -18,6 +18,10 @@ if "token" not in st.session_state or not st.session_state.token:
 client: ApprovClient = st.session_state.api_client
 client.token = st.session_state.token
 
+if "ADMIN" not in st.session_state.user.get("roles", []):
+    st.warning("Administrators only.")
+    st.stop()
+
 st.title("👺 User & Role Administration")
 
 tab_users, tab_roles, tab_db = st.tabs(["Users", "Roles", "Database"])

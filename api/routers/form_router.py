@@ -9,6 +9,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 
 from api.dependencies import get_current_user, get_db
+from approv.access import can_act_on_instance, can_view
 from approv.db import DatabaseManager
 from approv.form_spec import FormSpecBuilder
 from approv.models import FormSpec, UserContext
@@ -29,7 +30,7 @@ def get_form_spec(
     This is everything the Streamlit client needs to render the form.
     """
     instance = db.execute_read_one(
-        """SELECT wi.*, wd.form_yaml
+        """SELECT wi.*, wd.form_yaml, wd.workflow_yaml
            FROM workflow_instances wi
            JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id
            WHERE wi.instance_id = ?""",
@@ -37,6 +38,10 @@ def get_form_spec(
     )
     if not instance:
         raise HTTPException(status_code=404, detail="Workflow instance not found")
+
+    workflow_config = yaml.safe_load(instance["workflow_yaml"])
+    if not can_view(db, workflow_config, instance, current_user):
+        raise HTTPException(status_code=403, detail="You do not have access to this workflow")
 
     form_config = yaml.safe_load(instance["form_yaml"])
     form_data = json.loads(instance["form_data"])
@@ -55,5 +60,10 @@ def get_form_spec(
         current_status=instance["current_status"],
         instance_id=instance_id,
     )
+
+    if not can_act_on_instance(workflow_config, instance, current_user):
+        spec.actions = []
+        for field in spec.fields:
+            field.disabled = True
 
     return spec

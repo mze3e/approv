@@ -61,13 +61,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Streamlit calls the API from the server, so no browser origin needs access
+# unless one is listed here (comma separated).
+cors_origins = [o.strip() for o in os.environ.get("APPROV_CORS_ORIGINS", "").split(",") if o.strip()]
+if cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cors_origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
 # Include routers
 from api.routers import auth_router, workflow_router, form_router, tasks_router, admin_router

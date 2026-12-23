@@ -109,6 +109,9 @@ def show_home():
                 st.rerun()
             return
 
+        if not form_spec.get("actions"):
+            st.info("This workflow is waiting for someone else.")
+
         # Render dynamic form
         field_values, action_key = render_form(form_spec)
 
