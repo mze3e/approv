@@ -14,49 +14,45 @@ workflow:
     id: 2
     require_user_action: True
     user: []
-    role: []
+    role: ['GENERAL_USER']
+    on_reject: workflow_aborted
     inputs:
       - Start
     outputs:
+      - general
       - workflow_aborted
       - president
     conditions:
+      # Stay on this step until the box is ticked.
       default:
-        workflow_aborted
-      proceed_to_president:        
+        general
+      proceed_to_president:
         operator: Equal
         attribute: general_confirmation
         value: True
         next_status: president
-      workflow_aborted:
-        operator: Equal
-        attribute: general_confirmation
-        value: False
-        next_status: workflow_aborted
 
   president:
     class: ExclusiveChoice
     id: 3
     require_user_action: True
     user: []
-    role: []
+    role: ['PRESIDENT_USER']
+    on_reject: workflow_aborted
     inputs:
       - general
     outputs:
+      - president
       - workflow_aborted
       - nuclear_strike
     conditions:
+      default:
+        president
       proceed_to_nuclear_strike:
         operator: Equal
         attribute: president_confirmation
         value: True
         next_status: nuclear_strike
-        
-      abort:
-        operator: Equal
-        attribute: president_confirmation
-        value: False
-        next_status: workflow_aborted
 
   nuclear_strike:
     class: Simple

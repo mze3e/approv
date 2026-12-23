@@ -20,8 +20,10 @@ def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
     fields = form_spec.get("fields", [])
     actions = form_spec.get("actions", [])
 
+    # Widget keys include the instance so values never carry over between cases.
+    prefix = f"{form_spec.get('instance_id')}:"
     for field in fields:
-        _render_field(field)
+        _render_field(field, prefix)
 
     # Show validation errors if any
     if "validation_errors" in st.session_state:
@@ -35,13 +37,13 @@ def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
         cols = st.columns(len(actions))
         for i, action in enumerate(actions):
             if cols[i].button(action["title"], key=f"action_{action['key']}", use_container_width=True):
-                values = _collect_field_values(fields)
+                values = _collect_field_values(fields, prefix)
                 return values, action["key"]
 
     return None, None
 
 
-def _render_field(field: dict):
+def _render_field(field: dict, prefix: str):
     """Render a single field based on its type."""
     name = field["name"]
     title = field.get("title", name)
@@ -56,47 +58,47 @@ def _render_field(field: dict):
         help_text = validation["description"]
 
     if field_type == "checkbox":
-        st.checkbox(title, value=bool(value), key=name, disabled=disabled, help=help_text)
+        st.checkbox(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "toggle":
-        st.toggle(title, value=bool(value), key=name, disabled=disabled, help=help_text)
+        st.toggle(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "radio":
         idx = 0
         if options and value in options:
             idx = options.index(value)
-        st.radio(title, options=options or [], index=idx, key=name, disabled=disabled, help=help_text)
+        st.radio(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "selectbox":
         idx = 0
         if options and value in options:
             idx = options.index(value)
-        st.selectbox(title, options=options or [], index=idx, key=name, disabled=disabled, help=help_text)
+        st.selectbox(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "multiselect":
         default = value if isinstance(value, list) else []
-        st.multiselect(title, options=options or [], default=default, key=name, disabled=disabled, help=help_text)
+        st.multiselect(title, options=options or [], default=default, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "slider":
         min_val = field.get("min_value", 0.0)
         max_val = field.get("max_value", 100.0)
         step = field.get("step", 1.0)
         val = value if value is not None else min_val
-        st.slider(title, min_value=min_val, max_value=max_val, value=val, step=step, key=name, disabled=disabled, help=help_text)
+        st.slider(title, min_value=min_val, max_value=max_val, value=val, step=step, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "select_slider":
         opts = options or []
-        st.select_slider(title, options=opts, key=name, disabled=disabled, help=help_text)
+        st.select_slider(title, options=opts, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "text_input":
-        st.text_input(title, value=str(value) if value else "", key=name, disabled=disabled, help=help_text)
+        st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "number_input":
         val = float(value) if value is not None else 0.0
-        st.number_input(title, value=val, key=name, disabled=disabled, help=help_text)
+        st.number_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "text_area":
-        st.text_area(title, value=str(value) if value else "", key=name, disabled=disabled, help=help_text)
+        st.text_area(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "date_input":
         if isinstance(value, str) and value:
@@ -106,7 +108,7 @@ def _render_field(field: dict):
                 val = date.today()
         else:
             val = date.today()
-        st.date_input(title, value=val, key=name, disabled=disabled, help=help_text)
+        st.date_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "time_input":
         if isinstance(value, str) and value:
@@ -117,13 +119,13 @@ def _render_field(field: dict):
                 val = time(0, 0)
         else:
             val = time(0, 0)
-        st.time_input(title, value=val, key=name, disabled=disabled, help=help_text)
+        st.time_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "color_picker":
-        st.color_picker(title, value=value or "#ffffff", key=name, disabled=disabled, help=help_text)
+        st.color_picker(title, value=value or "#ffffff", key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "file_uploader":
-        st.file_uploader(title, key=name, disabled=disabled, help=help_text)
+        st.file_uploader(title, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "dataframe":
         if value:
@@ -132,16 +134,16 @@ def _render_field(field: dict):
 
     else:
         # Fallback to text input for unknown types
-        st.text_input(title, value=str(value) if value else "", key=name, disabled=disabled, help=help_text)
+        st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
 
 
-def _collect_field_values(fields: list[dict]) -> dict:
+def _collect_field_values(fields: list[dict], prefix: str) -> dict:
     """Collect current widget values from session state."""
     values = {}
     for field in fields:
         name = field["name"]
-        if name in st.session_state:
-            val = st.session_state[name]
+        if prefix + name in st.session_state:
+            val = st.session_state[prefix + name]
             # Serialize non-JSON types
             if isinstance(val, (date, datetime)):
                 val = val.isoformat()

@@ -10,6 +10,8 @@ import json
 import logging
 from datetime import datetime
 
+from approv.access import can_act, step_config as get_step
+
 from approv.models import AuditEntry, WorkflowState
 from approv.steps import STEP_REGISTRY
 
@@ -54,59 +56,89 @@ class WorkflowEngine:
 
     def process_action(
         self,
-        user_role: str,
-        user_id: int,
+        user_roles: list[str],
         username: str,
+        is_starter: bool,
         form_data: dict,
         action: str,
     ) -> WorkflowState:
         """
-        Process a user action on the workflow.
+        Process a user action on the current step.
         Merges submitted form_data, logs comments, then advances the state machine.
-        Returns updated WorkflowState.
+        Raises PermissionError or ValueError without changing anything.
         """
-        # Merge submitted values into current form data
+        step = get_step(self.config, self.current_status)
+        if not step.get("require_user_action", False):
+            raise ValueError(f"Step '{self.current_status}' is not waiting for a user")
+        if not can_act(step, user_roles, is_starter):
+            raise PermissionError(f"You do not have permission for step '{self.current_status}'")
+
+        actions = self.form_config.get("form", {}).get("actions", {})
+        if action not in actions:
+            raise ValueError(f"Unknown action: {action}")
+        reject_target = step.get("on_reject")
+        submitted = {**self.form_data, **form_data, "action": action}
+        if action == "reject" and not reject_target and not self._matches_action(step, submitted):
+            raise ValueError(f"Step '{self.current_status}' has no reject path")
+
+        role = self.acting_role(step, user_roles)
         self.form_data.update(form_data)
         self.form_data["action"] = action
 
-        # Log comments if any
         comments = self.form_data.get("comments", "")
         if comments:
-            self.audit("Commented", username, user_role, comments)
+            self.audit("Commented", username, role, comments)
             self.form_data["comments"] = ""
 
-        # Run the state machine loop
-        while True:
-            step_config = self.config["workflow"][self.current_status]
-
-            # Permission check for user-action steps
-            if step_config.get("require_user_action", False):
-                if not self._check_permission(step_config, user_role):
-                    raise PermissionError(
-                        f"Role '{user_role}' does not have permission for step '{self.current_status}'"
-                    )
-
-            # Instantiate and execute step
-            step_class_name = step_config["class"]
-            step_cls = STEP_REGISTRY.get(step_class_name)
-            if not step_cls:
-                raise ValueError(f"Unknown step class: {step_class_name}")
-
-            step = step_cls(step_config)
-            next_status, decision = step.process(self.form_data)
-            self.current_status = next_status if next_status else "stop"
-            self.audit(decision, username, user_role)
+        if action == "save":
+            self.audit("Saved", username, role)
+        elif action == "reject" and reject_target:
+            self.audit("Rejected", username, role)
+            self.current_status = reject_target
             self.form_data["status"] = self.current_status
-
-            if self.current_status == "stop":
-                break
-
-            # If next step doesn't require user action, auto-advance
-            next_step = self.config["workflow"].get(self.current_status, {})
-            if next_step.get("require_user_action", False):
-                break
+            self.advance(username, role)
+        else:
+            self._run_step(step, username, role)
+            self.advance(username, role)
 
         return self._build_state(0)
+
+    def advance(self, username: str, role: str = ""):
+        """Run steps until one waits for a user or the workflow stops."""
+        # A definition cannot need more automatic steps than it has steps.
+        for _ in range(len(self.config["workflow"]) + 1):
+            if self.current_status == "stop":
+                return
+            step = get_step(self.config, self.current_status)
+            if step.get("require_user_action", False):
+                return
+            self._run_step(step, username, role)
+        raise ValueError("Workflow definition loops without waiting for a user")
+
+    def _run_step(self, step: dict, username: str, role: str):
+        step_cls = STEP_REGISTRY.get(step.get("class"))
+        if not step_cls:
+            raise ValueError(f"Unknown step: '{self.current_status}' ({step.get('class')})")
+        next_status, decision = step_cls(step).process(self.form_data)
+        self.current_status = next_status or "stop"
+        self.audit(decision, username, role)
+        self.form_data["status"] = self.current_status
+
+    @staticmethod
+    def acting_role(step: dict, user_roles: list[str]) -> str:
+        """The role that let the user act, for the audit trail."""
+        allowed = step.get("role") or []
+        matched = [r for r in user_roles if r in allowed]
+        return (matched or user_roles or [""])[0]
+
+    @staticmethod
+    def _matches_action(step: dict, data: dict) -> bool:
+        """Whether rejecting changes which branch a choice step takes."""
+        name = step.get("class")
+        if name not in ("ExclusiveChoice", "MultiChoice", "MutexChoice"):
+            return False  # other steps do not branch, and some have side effects
+        choice = STEP_REGISTRY[name](step)
+        return choice.process(dict(data)) != choice.process({**data, "action": ""})
 
     def get_next_assigned_role(self) -> str | None:
         """Determine which role needs to act on the current step."""
@@ -121,12 +153,6 @@ class WorkflowEngine:
         if users:
             return users[0] if users[0] else None
         return None
-
-    def _check_permission(self, step_config: dict, user_role: str) -> bool:
-        roles = step_config.get("role", [])
-        if roles and user_role not in roles:
-            return False
-        return True
 
     def _build_state(self, instance_id: int) -> WorkflowState:
         return WorkflowState(

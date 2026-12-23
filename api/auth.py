@@ -3,39 +3,56 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timedelta
+import secrets
+import tempfile
+from datetime import datetime, timedelta, timezone
 
-import bcrypt as _bcrypt
 from jose import JWTError, jwt
 
-SECRET_KEY = os.environ.get("APPROV_SECRET_KEY", "dev-secret-key-change-in-production")
+from approv.db import db_manager
+from approv.passwords import hash_password, verify_password  # noqa: F401
+
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
 
 
-def hash_password(password: str) -> str:
-    return _bcrypt.hashpw(password.encode("utf-8"), _bcrypt.gensalt()).decode("utf-8")
+def secret_key() -> str:
+    """Signing key from APPROV_SECRET_KEY, or a random one kept beside the database."""
+    key = os.environ.get("APPROV_SECRET_KEY")
+    if key:
+        return key
+    path = f"{db_manager.db_path}.secret"
+    if not os.path.exists(path):
+        _create_secret(path)
+    with open(path) as f:
+        key = f.read().strip()
+    if not key:
+        raise RuntimeError(f"Secret key file is empty: {path}")
+    return key
 
 
-def verify_password(password: str, password_hash: str) -> bool:
-    return _bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+def _create_secret(path: str) -> None:
+    """Write the key elsewhere, then link it into place so no reader sees half of it."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)))  # mode 0600
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_hex(32))
+        os.link(tmp, path)
+    except FileExistsError:
+        pass  # another request got there first
+    finally:
+        os.remove(tmp)
 
 
 def create_access_token(user_id: int, username: str, roles: list[str]) -> str:
-    expire = datetime.utcnow() + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
-    payload = {
-        "sub": str(user_id),
-        "username": username,
-        "roles": roles,
-        "exp": expire,
-    }
-    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+    expire = datetime.now(timezone.utc) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    payload = {"sub": str(user_id), "username": username, "roles": roles, "exp": expire}
+    return jwt.encode(payload, secret_key(), algorithm=ALGORITHM)
 
 
 def verify_token(token: str) -> dict | None:
     """Decode and verify a JWT. Returns payload dict or None."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
+        return jwt.decode(token, secret_key(), algorithms=[ALGORITHM])
     except JWTError:
         return None
