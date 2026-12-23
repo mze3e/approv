@@ -234,3 +234,11 @@ def test_admin_page_uses_current_roles():
         app.session_state["api_client"] = Client()
         app.run()
         assert [w.value for w in app.warning] == []
+
+
+def test_mutex_reject_is_refused_when_something_else_matched():
+    step = {"class": "MutexChoice", "outputs": ["next"], "default_output": "next",
+            "condition_groups": {"go": {"next_status": "back", "conditions": [
+                predicate("action", "reject"), predicate("flag", None)]}}}
+    with pytest.raises(ValueError, match="no reject path"):
+        run_reject(step)

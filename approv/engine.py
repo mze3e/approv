@@ -13,7 +13,7 @@ from datetime import datetime
 from approv.access import can_act, step_config as get_step
 
 from approv.models import AuditEntry, WorkflowState
-from approv.steps import STEP_REGISTRY, evaluate_condition
+from approv.steps import STEP_REGISTRY
 
 logger = logging.getLogger(__name__)
 
@@ -133,22 +133,12 @@ class WorkflowEngine:
 
     @staticmethod
     def _matches_action(step: dict, data: dict) -> bool:
-        """Whether the branch that would run for ``data`` depends on the action."""
-
-        def holds(c: dict) -> bool:
-            return evaluate_condition(c["operator"], data.get(c["attribute"]), c["value"])
-
-        if step.get("class") in ("MultiChoice", "MutexChoice"):
-            combine = all if step["class"] == "MultiChoice" else any
-            for group in step.get("condition_groups", {}).values():
-                conditions = group.get("conditions", [])
-                if combine(holds(c) for c in conditions):
-                    return any(c["attribute"] == "action" and holds(c) for c in conditions)
-        elif step.get("class") == "ExclusiveChoice":
-            for name, c in step.get("conditions", {}).items():
-                if name != "default" and holds(c):
-                    return c["attribute"] == "action"
-        return False
+        """Whether rejecting changes which branch a choice step takes."""
+        name = step.get("class")
+        if name not in ("ExclusiveChoice", "MultiChoice", "MutexChoice"):
+            return False  # other steps do not branch, and some have side effects
+        choice = STEP_REGISTRY[name](step)
+        return choice.process(dict(data)) != choice.process({**data, "action": ""})
 
     def get_next_assigned_role(self) -> str | None:
         """Determine which role needs to act on the current step."""
