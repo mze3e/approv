@@ -36,7 +36,7 @@ jobs:
           for i in $(seq 60); do
             if curl -fs http://localhost:8501/_stcore/health && docker exec approv \
                 python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/setup')"; then
-              docker logs approv | grep "Setup code"
+              docker logs approv 2>&1 | grep "Setup code"
               docker stop -t 60 approv
               test "$(docker inspect -f '{{.State.ExitCode}}' approv)" = 0
               exit 0
