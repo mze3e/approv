@@ -44,7 +44,12 @@ def run(db, workflow_yaml: str, form_yaml: str, values: dict, user_id: int) -> t
                     action = _way_forward(step["actions"])
                     who = ", ".join(step.get("roles") or step.get("users") or ["the requester"])
                     path.append(f"{step.get('title') or task['step']}: {who} chooses {action}")
-                    changes = {} if given else _submitted(tx, case, step, form_yaml, values, action, user_id)
+                    # Every task is checked as live. Later ones get only what is still unanswered.
+                    offered = values if not given else {
+                        k: v for k, v in values.items() if case.data.get(k) in (None, "", [])
+                    }
+                    roles = (step.get("roles") if given else None) or _roles(tx, user_id)
+                    changes = _submitted(tx, case, step, form_yaml, offered, action, roles)
                     case.complete_task(task, action, changes)
                     given = True
                     continue
@@ -66,14 +71,17 @@ def run(db, workflow_yaml: str, form_yaml: str, values: dict, user_id: int) -> t
         return path, outcome
 
 
-def _submitted(tx, case, step, form_yaml, values, action, user_id) -> dict:
-    """The answers as a real submission would keep them: checked, with totals added up."""
-    form = yaml.safe_load(form_yaml)
-    builder = FormSpecBuilder(form)
-    roles = [r["role_name"] for r in tx.read(
+def _roles(tx, user_id: int) -> list[str]:
+    return [r["role_name"] for r in tx.read(
         """SELECT r.role_name FROM user_roles ur JOIN roles r ON r.role_id = ur.role_id
            WHERE ur.user_id = ?""", (user_id,),
     )]
+
+
+def _submitted(tx, case, step, form_yaml, values, action, roles: list[str]) -> dict:
+    """The answers as a real submission would keep them: checked, with totals added up."""
+    form = yaml.safe_load(form_yaml)
+    builder = FormSpecBuilder(form)
     return forms.clean(
         form, step, definition.editable(step, builder.editable_values(values, roles)), case.data, action,
         forms.editable_names(builder, step, roles),

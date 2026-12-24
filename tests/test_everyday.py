@@ -385,3 +385,17 @@ def test_one_bad_address_does_not_stop_the_others(world, monkeypatch):  # noqa: 
     refuse.clear()
     run_due(db_manager, at=now() + timedelta(hours=1))
     assert sent == ["a@x.test", "c@x.test", "b@x.test"]
+
+
+def test_a_test_run_checks_later_steps_too(world):  # noqa: F811
+    workflow = yaml.safe_dump({"format": 2, "start": {"next": "ask"}, "steps": {
+        "ask": {"type": "task", "assign": "starter", "fields": ["item"], "actions": {"submit": "buy"}},
+        "buy": {"type": "task", "roles": ["APPROVER"], "fields": ["order"], "actions": {"approve": "stop"}},
+    }})
+    form = yaml.safe_dump({"form": {"fields": {"item": {}, "order": {"required": True}},
+                                    "actions": {"submit": {}, "approve": {}}}})
+    body = {"workflow_yaml": workflow, "form_yaml": form, "values": {"item": "Desk"}}
+    refused = world.post("admin", "/admin/definitions/test", body)
+    assert not refused["ok"] and "order" in refused["error"]
+    body["values"]["order"] = "PO-1"
+    assert world.post("admin", "/admin/definitions/test", body)["outcome"] == "completed"
