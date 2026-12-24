@@ -620,3 +620,36 @@ def test_conversion_keeps_named_stops_cancels_and_existing_names():
     assert steps["finished"] == {"type": "end"}
     target = steps["withdraw"]["actions"]["approve"][0]["to"]
     assert steps[target] == {"type": "end", "outcome": "cancelled"}
+
+
+def test_a_task_that_is_gone_is_not_swapped_for_another(world):
+    case = world.start("Purchase request")
+    task_id = form_of(world, "requester", case)["task_id"]
+    world.act("requester", case, "submit", item="x", amount=5)
+    for who in ("requester", "manager"):
+        response = world.api.client.get(f"/forms/{case}", headers=world.people[who], params={"task_id": task_id})
+        assert response.status_code == 409, response.text
+
+
+def test_a_stuck_name_lookup_does_not_hold_the_worker(monkeypatch):
+    import socket
+    import threading
+    import time
+
+    release = threading.Event()
+
+    def stuck(*args, **kwargs):
+        release.wait(20)
+        raise socket.gaierror("stuck")
+
+    monkeypatch.setattr(socket, "getaddrinfo", stuck)
+    monkeypatch.setattr(services, "HTTP_DEADLINE", 0.2)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    started = time.monotonic()
+    try:
+        with pytest.raises(services.ServiceError):
+            services.run({"type": "http", "url": "http://service.invalid"}, {}, "key")
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()

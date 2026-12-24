@@ -165,6 +165,9 @@ def show_home():
         try:
             form_spec = client.get_form_spec(instance_id, st.session_state.get("active_task_id"))
         except Exception as e:
+            if st.session_state.pop("active_task_id", None) is not None:
+                st.session_state.action_error = f"{e}. Showing the case as it is now."
+                st.rerun()
             st.error(f"Failed to load form: {e}")
             return
 
@@ -194,6 +197,8 @@ def show_home():
             try:
                 result = client.submit_action(instance_id, action_key, field_values, form_spec.get("task_id"))
                 st.session_state.active_instance_id = result["instance_id"]
+                if action_key != "save":
+                    st.session_state.pop("active_task_id", None)  # that task is done
                 st.rerun()
             except ValidationError as e:
                 st.session_state.validation_errors = e.errors

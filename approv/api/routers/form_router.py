@@ -64,7 +64,10 @@ def get_form_spec(
     )
     mine = actionable_tasks(db.execute_read, instance, current_user)
     # One person can hold several tasks in a case; show the one they opened.
-    mine = [t for t in mine if t["task_id"] == task_id] or mine
+    if task_id is not None:
+        mine = [t for t in mine if t["task_id"] == task_id]
+        if not mine:
+            raise HTTPException(status_code=409, detail="That task is no longer open for you")
     if not mine:
         for field in spec.fields:
             field.disabled = True

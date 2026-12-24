@@ -52,6 +52,15 @@ async def _request(method: str, url: str, **kwargs):
         return await asyncio.wait_for(client.request(method, url, **kwargs), HTTP_DEADLINE)
 
 
+def _run_bounded(coroutine):
+    """Like ``asyncio.run``, but without waiting for a name lookup that is still stuck."""
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coroutine)
+    finally:
+        loop.close()  # leaves the resolver thread to finish on its own
+
+
 def http(step: dict, data: dict, key: str) -> tuple[str, dict | None]:
     import httpx
 
@@ -59,7 +68,7 @@ def http(step: dict, data: dict, key: str) -> tuple[str, dict | None]:
     # The same key is sent on every retry, for services that can spot repeats.
     headers = {**(step.get("headers") or {}), "Idempotency-Key": key}
     try:
-        response = asyncio.run(_request(
+        response = _run_bounded(_request(
             str(step.get("method", "GET")).upper(), fill(step["url"], data, _UrlFormatter()),
             json=body or None, headers=headers,
         ))
