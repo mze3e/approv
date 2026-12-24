@@ -11,13 +11,16 @@ from flashduck import FlashDuckError
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from approv import audit, definition, ops, designer, sso, templates, testrun
-from approv.access import actionable_tasks, view_reasons
+from approv import ai, audit, definition, ops, designer, sso, templates, testrun
+from approv.ai import draft as ai_draft
+from approv.access import AGENT, actionable_tasks, view_reasons
 from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import (
     AccessExplanation,
     CheckRequest,
     CheckResult,
+    Draft,
+    DraftRequest,
     LookupList,
     JobItem,
     RetentionRequest,
@@ -103,6 +106,12 @@ def _check_roles(tx, role_ids: list[int]):
     unknown = sorted(set(role_ids) - known)
     if unknown:
         raise HTTPException(status_code=422, detail=f"Unknown role ids: {unknown}")
+
+
+def _check_agent_roles(tx, role_ids: list[int]):
+    admin = tx.read_one("SELECT role_id FROM roles WHERE role_name = ?", (ADMIN_ROLE,))
+    if admin and admin["role_id"] in role_ids:
+        raise HTTPException(status_code=422, detail="An agent account cannot be an administrator")
 
 
 def _set_roles(tx, user_id: int, role_ids: list[int]):
@@ -229,6 +238,33 @@ def test_definition(
         except ValueError as e:
             checked.ok, checked.error = False, str(e)
     return checked
+
+
+@router.post("/definitions/draft", response_model=Draft)
+def draft_definition(
+    req: DraftRequest,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Draft a workflow from a description. Nothing is saved; a person publishes it."""
+    if not ai.available():
+        raise HTTPException(status_code=409, detail="AI features are off: no API key is set")
+    if not req.prompt.strip():
+        raise HTTPException(status_code=422, detail="Describe the workflow")
+    roles = [r["role_name"] for r in db.execute_read(
+        "SELECT role_name FROM roles WHERE is_active = 1 AND role_name != ? ORDER BY role_id", (ADMIN_ROLE,)
+    )]
+    people = {r["username"] for r in db.execute_read("SELECT username FROM users WHERE is_active = 1")}
+
+    def try_out(workflow_yaml, form_yaml, sample):
+        return testrun.run(db, workflow_yaml, form_yaml, sample, current_user.user_id)
+
+    try:
+        return ai_draft.draft(req.prompt, roles, people, req.model, try_out)
+    except ai.AIError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
 
 @router.get("/lists", response_model=list[LookupList])
@@ -372,7 +408,11 @@ def create_user(
     _check_password(req.password)
     with db.transaction() as tx:
         _check_roles(tx, req.role_ids)
+        if req.agent:
+            _check_agent_roles(tx, req.role_ids)
         user_id = create_user_row(tx, req.username, req.password, req.email, req.phone)
+        if req.agent:
+            tx.update("users", user_id, {"auth_source": AGENT})
         _set_roles(tx, user_id, req.role_ids)
 
     return _user_info(db, user_id)
@@ -406,6 +446,8 @@ def update_user(
         drops_admin = req.is_active is False
         if req.role_ids is not None:
             _check_roles(tx, req.role_ids)
+            if existing["auth_source"] == AGENT:
+                _check_agent_roles(tx, req.role_ids)
             admin = tx.read_one("SELECT role_id FROM roles WHERE role_name = ?", (ADMIN_ROLE,))
             drops_admin = drops_admin or admin["role_id"] not in req.role_ids
         if drops_admin and _admin_count(tx, excluding_user=user_id) == 0:

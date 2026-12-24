@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from approv.api.dependencies import get_current_user, get_db
 from approv import definition, forms, settings
-from approv.access import ADMIN_ROLE, actionable_tasks, can_view
+from approv.access import ADMIN_ROLE, actionable_tasks, agent_may_act, can_view
 from approv.db import Database
 from approv.form_spec import FormSpecBuilder
 from approv.models import FormSpec, UserContext
@@ -79,6 +79,13 @@ def get_form_spec(
 
     task = mine[0]
     step = definition.load(instance["workflow_yaml"], instance["form_yaml"])["steps"][task["step"]]
+    spec.task_id = task["task_id"]
+    spec.step_title = step.get("title") or task["step"]
+    spec.due_at = task["due_at"]
+    if not agent_may_act(step, instance["started_by"], current_user):
+        for field in spec.fields:
+            field.disabled = True
+        return spec  # no actions: a person has to
     principal = task["acting_for"]
     if principal is not current_user:
         spec.acting_for = principal.username
@@ -92,9 +99,6 @@ def get_form_spec(
         if not definition.editable(step, {field.name: True}):
             field.disabled = True
     titles = form_config.get("form", {}).get("actions", {})
-    spec.task_id = task["task_id"]
-    spec.step_title = step.get("title") or task["step"]
-    spec.due_at = task["due_at"]
     spec.actions = [
         {"key": key, "title": (titles.get(key) or {}).get("title") or key.replace("_", " ").capitalize()}
         for key in ["save", *step["actions"]]

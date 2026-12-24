@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 import click
+import requests
 
 from approv import oidc, settings
 
@@ -289,6 +290,46 @@ def convert(workflow_file, form_file):
         )
     )
     click.echo(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), nl=False)
+
+
+@cli.command("eval")
+@click.option("--feature", type=click.Choice(["extract", "classify", "recommend", "draft", "ask"]))
+def evaluate(feature):
+    """Score the AI features on a made-up test set. Calls the AI service, which costs money."""
+    from approv import ai
+    from approv.ai import evals
+
+    if not ai.available():
+        raise click.ClickException("Set ANTHROPIC_API_KEY first")
+    results = evals.run(feature)
+    for name in dict.fromkeys(r["feature"] for r in results):
+        of = [r for r in results if r["feature"] == name]
+        click.echo(f"{name}: {sum(r['passed'] for r in of)}/{len(of)}")
+        for r in of:
+            if not r["passed"]:
+                click.echo(f"  {r['name']}{' (hostile)' if r['hostile'] else ''}: {r['problem']}")
+    # A hostile case that gets through fails the run, whatever the score.
+    sys.exit(1 if any(r["hostile"] and not r["passed"] for r in results) else 0)
+
+
+@cli.command()
+def mcp():
+    """Serve cases to an agent over MCP (standard input and output).
+
+    Uses a running ApproV at APPROV_API_URL, signed in with APPROV_AGENT_USER
+    and APPROV_AGENT_PASSWORD.
+    """
+    try:
+        from approv import mcp_server
+
+        session = mcp_server.session_from_env()
+        session.sign_in()  # fail now, not at the first tool call
+        server = mcp_server.build(session)
+    except ImportError:
+        raise click.ClickException("Install the MCP extra first: pip install 'approv[mcp]'")
+    except (PermissionError, requests.RequestException) as e:
+        raise click.ClickException(str(e))
+    server.run("stdio")
 
 
 @cli.command()

@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY approv ./approv
-RUN pip install --no-cache-dir . && useradd --create-home approv && mkdir /data && chown approv /data
+RUN pip install --no-cache-dir ".[mcp]" && useradd --create-home approv && mkdir /data && chown approv /data
 
 USER approv
 ENV APPROV_DATA=/data

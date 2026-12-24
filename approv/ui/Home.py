@@ -155,6 +155,26 @@ def show_attachments(instance_id: int, running: bool):
                     st.error(f"Upload failed: {e}")
 
 
+def show_agent_runs(instance_id: int):
+    """What agents were given and answered, so a person can judge it."""
+    try:
+        runs = client.get_agent_runs(instance_id)
+    except Exception as e:
+        st.caption(f"Cannot show the agents' work: {e}")
+        return
+    if not runs:
+        return
+    with st.expander("What agents did"):
+        for run in runs:
+            cost = "" if run["cost_usd"] is None else f" · ${run['cost_usd']:.4f}"
+            st.markdown(f"**{run['step']}** · confidence {run['confidence']:.0%}{cost}")
+            st.caption(f"{run['model'] or 'no model'} · {run['at'][:16]} UTC · "
+                       f"{run['input_tokens']} tokens in, {run['output_tokens']} out")
+            if run["reason"]:
+                st.text(run["reason"])
+            st.json({"given": run["inputs"], "answered": run["outputs"]}, expanded=False)
+
+
 def show_history(instance_id: int):
     """Comments, the drawing of the workflow and what has happened."""
     st.subheader("Comments and history")
@@ -175,6 +195,7 @@ def show_history(instance_id: int):
             st.text(entry["description"])
     with st.expander("Timeline", expanded=True):
         render_audit_trail(trail)
+    show_agent_runs(instance_id)
     with st.expander("Diagram"):
         try:
             st.graphviz_chart(client.get_diagram(instance_id))

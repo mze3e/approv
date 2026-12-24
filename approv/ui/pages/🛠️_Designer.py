@@ -123,6 +123,31 @@ if col2.button("Open in designer", width="stretch"):
 
 st.title("🛠️ Designer")
 design = st.session_state.design
+if st.session_state.user.get("ai"):
+    with st.expander("Describe it and let AI draft it"):
+        st.caption("A draft only. Read it, try it and publish it below. What you type here, and the "
+                   "current draft, are sent to the AI service.")
+        wanted = st.text_area("What should the workflow do, or what should change?", key="ai_prompt")
+        if st.button("Draft", disabled=not wanted.strip()):
+            # What is on the page now, edits included.
+            current = design.get("edited")
+            current = current if current and (current["fields"] or current["steps"]) else None
+            try:
+                with st.spinner("Drafting..."):
+                    drafted = client.draft_workflow(wanted, current)
+            except Exception as e:
+                st.error(f"Could not draft it: {e}")
+            else:
+                load(drafted["model"], design["wf_def_id"])
+                st.session_state.design.update(drafted=True, note=drafted)
+                st.rerun()
+        note = design.get("note")
+        if note:
+            st.info(note["notes"] or "Drafted.")
+            st.write("Test run of the draft:")
+            for line in note["path"]:
+                st.write(line)
+            st.write(f"**Ends: {note['outcome']}**")
 model, n = design["model"], design["number"]
 
 name = st.text_input("Name", value=model["name"], key=f"name_{n}")
@@ -225,6 +250,7 @@ if st.button("Add a step"):
 current = {"name": name, "description": description, "fields": fields, "steps": steps}
 if starter_roles:
     current["starter_roles"] = starter_roles
+design["edited"] = current
 
 st.subheader("3. Check, try and publish")
 try:

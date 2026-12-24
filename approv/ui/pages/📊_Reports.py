@@ -17,6 +17,7 @@ client.token = st.session_state.token
 st.title("📊 Reports")
 
 try:
+    ai_on = client.get_me().get("ai")
     catalogue = client.reports()
 except Exception as e:
     if "403" in str(e):
@@ -103,6 +104,23 @@ with query:
     choices.update({f"Saved: {name}": r for name, r in saved.items()})
     picked = st.selectbox("Start from", ["A new query", *choices])
     report = choices.get(picked)
+    if report is None and ai_on:
+        question = st.text_input("Ask a question in plain words",
+                                 help="The AI service gets your question and the names of workflows, steps "
+                                 "and fields, never the rows. It writes a query for you to check.")
+        if st.button("Write the query", disabled=not question.strip()):
+            try:
+                with st.spinner("Writing..."):
+                    answer = client.ask(question, as_of)
+            except Exception as e:
+                st.error(str(e))
+            else:
+                st.session_state.report_answer = answer
+                if answer["sql"]:
+                    st.session_state.report_sql = answer["sql"]  # run it, with the SQL in view
+    answer = st.session_state.get("report_answer") if report is None else None
+    if answer:
+        st.info(answer["explanation"])
     if report:
         by = f" Saved by {report['author']}." if report.get("author") else ""
         st.caption((report["description"] + by).strip())
@@ -112,10 +130,10 @@ with query:
             st.markdown(f"**{table}**: {', '.join(columns)}")
         st.caption("You see only the workflows you may report on. Times are UTC. SQL is DuckDB's.")
 
-    sql = st.text_area(
-        "SQL", value=report["sql"] if report else "SELECT * FROM cases ORDER BY started_at DESC",
-        height=220, key=f"sql_{picked}",
-    )
+    start = report["sql"] if report else "SELECT * FROM cases ORDER BY started_at DESC"
+    if answer and answer["sql"]:
+        start = answer["sql"]  # shown with its result, and yours to change
+    sql = st.text_area("SQL", value=start, height=220, key=f"sql_{picked}_{hash(start)}")
     if st.button("Run", type="primary"):
         st.session_state.report_sql = sql
     # Kept so that the result survives the next button press.

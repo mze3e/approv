@@ -63,6 +63,7 @@ class UserContext(BaseModel):
     username: str
     roles: list[str]  # held for every workflow
     permissions: list[str] = []
+    is_agent: bool = False  # an account used by software, not a person
     workflow_roles: dict[int, list[str]] = {}  # held for one workflow only
     workflow_permissions: dict[int, list[str]] = {}
     delegations: list["UserContext"] = []  # people this user is standing in for

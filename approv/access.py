@@ -6,6 +6,16 @@ import json
 
 ADMIN_ROLE = "ADMIN"
 AUDIT_PERMISSION = "access_audit_logs"
+AGENT = "agent"  # the auth_source of an account used by software
+
+
+def agent_may_act(step: dict, started_by: int, user) -> bool:
+    """People decide. An agent fills in its own request, or a step that lets agents in."""
+    if not user.is_agent:
+        return True
+    if step.get("assign") == "starter" and started_by == user.user_id:
+        return True
+    return step.get("allow_agents") is True
 
 
 def can_do_task(task: dict, wf_def_id: int, started_by: int, user) -> bool:
