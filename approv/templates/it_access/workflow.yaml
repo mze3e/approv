@@ -1,0 +1,56 @@
+format: 2
+name: "IT access"
+description: "Manager and IT both approve; temporary access is removed after 30 days"
+roles:
+  APPROVER: Approves requests
+  IT: Manages system access
+start:
+  next: request
+steps:
+  request:
+    type: task
+    title: Say what access you need
+    assign: starter
+    actions:
+      submit: approvals
+  approvals:
+    type: task
+    title: Manager and IT approval
+    roles: [APPROVER, IT]
+    require: all
+    fields: []
+    due: 2wd
+    remind_after: 1wd
+    escalate_after: 3wd
+    escalate_to: [ADMIN]
+    actions:
+      approve: provision
+      reject: rejected
+  provision:
+    type: task
+    title: IT grants the access
+    roles: [IT]
+    fields: []
+    due: 1wd
+    actions:
+      granted:
+        - {if: "duration == 'Permanent'", to: approved}
+        - {to: wait, label: Temporary access}
+  wait:
+    type: timer
+    wait: 30d
+    next: remove
+  remove:
+    type: task
+    title: IT removes the access
+    roles: [IT]
+    fields: []
+    due: 2wd
+    actions:
+      removed: approved
+  approved:
+    type: end
+    outcome: approved
+  rejected:
+    type: end
+    outcome: rejected

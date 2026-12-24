@@ -1,0 +1,40 @@
+format: 2
+name: "Leave request"
+description: "A manager approves, then HR records the leave"
+roles:
+  APPROVER: Approves requests
+  HR: Records leave
+start:
+  next: request
+steps:
+  request:
+    type: task
+    title: Ask for leave
+    assign: starter
+    actions:
+      submit: manager
+  manager:
+    type: task
+    title: Manager approval
+    roles: [APPROVER]
+    fields: []
+    due: 2wd
+    remind_after: 1wd
+    actions:
+      approve: hr
+      send_back: request
+      reject: rejected
+  hr:
+    type: task
+    title: HR records the leave
+    roles: [HR]
+    fields: []
+    due: 3wd
+    actions:
+      record: approved
+  approved:
+    type: end
+    outcome: approved
+  rejected:
+    type: end
+    outcome: rejected

@@ -1,0 +1,13 @@
+form:
+  fields:
+    status: {title: Status, type: text_input, editable: false}
+    item: {title: "What do you need?", type: text_input}
+    amount: {title: Amount, type: number_input}
+    comments: {title: Comments, type: text_area}
+  actions:
+    save: {title: Save}
+    submit: {title: Submit}
+    approve: {title: Approve}
+    send_back: {title: Send back}
+    reject: {title: Reject}
+  permissions: {}

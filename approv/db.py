@@ -73,12 +73,36 @@ _NEW_TABLES = {
     ),
 }
 
+# Added by migration 003, for the workflow engine.
+_ENGINE_COLUMNS = {"workflow_instances": {
+    "version_id": NUMBER, "state_json": TEXT, "status": TEXT, "outcome": TEXT, "parent_id": NUMBER,
+    "parent_token": TEXT, "depth": NUMBER,
+}}
+_ENGINE_TABLES = {
+    "workflow_versions": ({
+        "version_id": NUMBER, "wf_def_id": NUMBER, "number": NUMBER, "workflow_yaml": TEXT,
+        "form_yaml": TEXT, "seed_data_json": TEXT, "published_by": NUMBER, "created_at": TIME,
+    }, "version_id", [["wf_def_id", "number"]]),
+    "tasks": ({
+        "task_id": NUMBER, "instance_id": NUMBER, "wf_def_id": NUMBER, "token_id": TEXT, "step": TEXT,
+        "activation": NUMBER, "roles_json": TEXT, "assignee_id": NUMBER, "allow_self": NUMBER,
+        "due_at": TIME, "status": TEXT, "action": TEXT, "completed_by": NUMBER, "created_at": TIME,
+        "completed_at": TIME,
+    }, "task_id", []),
+    "jobs": ({
+        "job_id": NUMBER, "instance_id": NUMBER, "token_id": TEXT, "task_id": NUMBER, "kind": TEXT,
+        "step": TEXT, "run_at": TIME, "status": TEXT, "attempts": NUMBER, "max_attempts": NUMBER,
+        "last_error": TEXT, "payload_json": TEXT, "created_at": TIME, "updated_at": TIME,
+    }, "job_id", []),
+}
+
 TABLES = {
     **{
-        name: ({**columns, **_NEW_COLUMNS.get(name, {})}, key, unique)
+        name: ({**columns, **_NEW_COLUMNS.get(name, {}), **_ENGINE_COLUMNS.get(name, {})}, key, unique)
         for name, (columns, key, unique) in _INITIAL.items()
     },
     **_NEW_TABLES,
+    **_ENGINE_TABLES,
 }
 
 # Tables whose key is a number that ApproV assigns.
@@ -86,6 +110,7 @@ ID_COLUMNS = {
     "users": "user_id", "roles": "role_id", "permissions": "permission_id",
     "workflow_definitions": "wf_def_id", "workflow_instances": "instance_id",
     "audit_trail": "audit_id", "role_mappings": "mapping_id",
+    "workflow_versions": "version_id", "tasks": "task_id", "jobs": "job_id",
 }
 
 
@@ -192,7 +217,49 @@ def _add_access_and_audit_chain(tx) -> None:
         wrapped.set_setting(audit.HEAD, previous)
 
 
-MIGRATIONS = [("001_initial", _create_tables), ("002_access_and_audit_chain", _add_access_and_audit_chain)]
+def adopt_cases(tx: Tx) -> None:
+    """Give cases made before the engine had tasks their version and their task."""
+    from approv import engine
+
+    for row in tx.read("SELECT instance_id FROM workflow_instances WHERE version_id IS NULL ORDER BY 1"):
+        case = tx.get("workflow_instances", row["instance_id"])
+        version = engine.current_version(tx, case["wf_def_id"])
+        done = case["completed_at"] is not None
+        step = case["current_status"]
+        tokens = {} if done else {"1": {"step": step, "fork": None}}
+        changes = {
+            "version_id": version["version_id"], "depth": 0,
+            "status": "completed" if done else "running",
+            "state_json": json.dumps({"tokens": tokens, "forks": {}, "seq": 1}),
+        }
+        tx.update("workflow_instances", case["instance_id"], changes)
+        if done:
+            continue
+        try:
+            moved = engine.Case(tx, case["instance_id"])
+            config = moved.config["steps"].get(step)
+            if not config or config["type"] != "task":
+                raise ValueError(f"Step '{step}' is not waiting for a user")
+            moved._create_tasks("1", step, config)
+        except ValueError as e:
+            logger.error("Case %s needs attention: %s", case["instance_id"], e)
+            tx.update("workflow_instances", case["instance_id"], {"status": "failed"})
+
+
+def _add_engine(tx) -> None:
+    for table, columns in _ENGINE_COLUMNS.items():
+        for column, kind in columns.items():
+            tx.add_column(table, column, kind)
+    for name, (columns, key, unique) in _ENGINE_TABLES.items():
+        tx.create_table(name, columns, key, unique)
+    adopt_cases(Tx(tx))
+
+
+MIGRATIONS = [
+    ("001_initial", _create_tables),
+    ("002_access_and_audit_chain", _add_access_and_audit_chain),
+    ("003_workflow_engine", _add_engine),
+]
 
 
 class Database:
@@ -325,7 +392,13 @@ def init_db(db: Database) -> None:
         if not tx.read_one("SELECT 1 FROM roles LIMIT 1"):
             _seed_roles(tx, seed)
         if not tx.read_one("SELECT 1 FROM workflow_definitions LIMIT 1"):
-            _seed_workflow_definition(tx, config_dir)
+            if (config_dir / "workflow.yaml").exists():
+                _seed_workflow_definition(tx, config_dir)
+            else:
+                from approv import templates
+
+                for template in templates.all_templates():
+                    templates.install(tx, template)
         if not tx.read_one("SELECT 1 FROM users LIMIT 1"):
             if os.environ.get("APPROV_SEED_DEMO") == "1":
                 _seed_demo_users(tx, seed)

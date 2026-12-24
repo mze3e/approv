@@ -36,6 +36,10 @@ class FormFieldSpec(BaseModel):
 
 
 class FormSpec(BaseModel):
+    task_id: Optional[int] = None
+    step_title: Optional[str] = None
+    due_at: Optional[str] = None
+    can_cancel: bool = False
     instance_id: int
     status: str
     fields: list[FormFieldSpec]

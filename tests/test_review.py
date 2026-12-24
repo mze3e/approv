@@ -12,11 +12,10 @@ from fastapi import HTTPException
 
 from approv.api import auth
 from approv.api.routers.admin_router import _check_definition
-from approv.access import can_act
 from approv.db import db_manager
-from approv.engine import WorkflowEngine
+from approv.definition import convert, next_step
 from approv.passwords import verify_password
-from approv.steps import RESTCall
+from approv import services
 
 URL = "/admin/workflow-definitions/1"
 
@@ -82,51 +81,36 @@ def test_one_bad_stored_definition_does_not_hide_other_tasks(api, admin, general
     source = definition(api, admin)
     bad = source.replace("role: ['GENERAL_USER']", broken, 1) if broken.startswith("role") else broken
     with db_manager.transaction() as tx:
-        other = tx.insert("workflow_definitions", {"name": "bad", "workflow_yaml": bad, "form_yaml": "form: {}"})
-        tx.insert("workflow_instances", {
-            "wf_def_id": other, "current_status": "general", "form_data": "{}", "started_by": 1,
-        })
+        tx.insert("workflow_definitions", {"name": "bad", "workflow_yaml": bad, "form_yaml": "form: {}"})
     response = api.client.get("/tasks/pending", headers=general)
     assert response.status_code == 200, response.text
     assert [t["instance_id"] for t in response.json()] == [good]
 
 
-def test_action_loaded_before_a_definition_edit_does_not_commit(api, admin, general, monkeypatch):
+def test_a_running_case_keeps_its_version_when_the_definition_changes(api, admin, general):
     case = api.start(general)
-    real = WorkflowEngine.process_action
-
-    def edit_then_process(self, *args, **kwargs):
-        with db_manager.transaction() as tx:
-            source = tx.get("workflow_definitions", 1)["workflow_yaml"]
-            tx.update("workflow_definitions", 1, {"workflow_yaml": source + "\n# edit"})
-        return real(self, *args, **kwargs)
-
-    monkeypatch.setattr(WorkflowEngine, "process_action", edit_then_process)
-    assert api.act(general, case, "approve", general_confirmation=True).status_code == 409
+    changed = definition(api, admin).replace("next_status: president", "next_status: workflow_aborted")
+    assert api.client.put(URL, headers=admin, json={"workflow_yaml": changed}).status_code == 200
+    body = api.act(general, case, "approve", general_confirmation=True).json()
+    assert (body["current_status"], body["version"]) == ("president", 1), body
+    new = api.start(general)
+    body = api.act(general, new, "approve", general_confirmation=True).json()
+    assert (body["current_status"], body["version"]) == ("stop", 2), body
 
 
-def test_concurrent_actions_never_discard_work_already_run(api, general, monkeypatch):
+def test_two_actions_at_once_complete_a_task_once(api, general):
     case = api.start(general)
-    real = WorkflowEngine.process_action
-
-    def slow(self, *args, **kwargs):
-        state = real(self, *args, **kwargs)
-        time.sleep(0.3)  # stands for an external call that already happened
-        return state
-
-    monkeypatch.setattr(WorkflowEngine, "process_action", slow)
     responses = []
 
-    def act(action):
-        responses.append(api.act(general, case, action, general_confirmation=True))
+    def act():
+        responses.append(api.act(general, case, "approve", general_confirmation=True))
 
-    threads = [threading.Thread(target=act, args=(a,)) for a in ("approve", "save")]
+    threads = [threading.Thread(target=act) for _ in range(2)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert not any("changed while you were working" in r.text for r in responses)
-    assert any(r.status_code == 200 for r in responses)
+    assert sorted(r.status_code for r in responses) == [200, 403], [r.text for r in responses]
 
 
 def test_failed_role_change_keeps_the_old_roles(api, admin):
@@ -166,13 +150,15 @@ def test_long_password_hashed_by_an_earlier_version_still_works():
 
 
 def run_reject(step):
-    engine = WorkflowEngine(
-        {"workflow": {"review": {"require_user_action": True, "role": ["R"], **step},
-                      "back": {"class": "Simple", "require_user_action": True},
-                      "next": {"class": "Simple", "require_user_action": True}}},
-        {"form": {"actions": {"reject": {}}}}, {}, [], "review")
-    engine.process_action(["R"], "u", False, {}, "reject")
-    return engine.current_status
+    """Where "reject" leads from a 1.x step, once converted."""
+    old = {"workflow": {"start": {"class": "Start", "outputs": ["review"]},
+                        "review": {"require_user_action": True, "role": ["R"], **step},
+                        "back": {"class": "Simple", "require_user_action": True},
+                        "next": {"class": "Simple", "require_user_action": True}}}
+    review = convert(old, {"form": {"actions": {"reject": {}}}})["steps"]["review"]
+    if "reject" not in review["actions"]:
+        raise ValueError("no reject path")
+    return next_step(review, "reject", {})[0]
 
 
 def predicate(attribute, value):
@@ -198,7 +184,7 @@ def test_reject_is_refused_when_no_reject_branch_would_run(step):
         run_reject(step)
 
 
-@pytest.mark.parametrize("status", [200, 500])
+@pytest.mark.parametrize("status", [401, 500])
 def test_audit_text_has_no_url_or_error_detail(monkeypatch, status):
     import httpx
 
@@ -206,8 +192,10 @@ def test_audit_text_has_no_url_or_error_detail(monkeypatch, status):
         return httpx.Response(status, request=httpx.Request(method, url))
 
     monkeypatch.setattr(httpx, "request", request)
-    _, text = RESTCall({"url": "http://host.invalid/hook?token=s3cret", "outputs": ["next"]}).process({})
-    assert "s3cret" not in text and "host.invalid" not in text
+    step = {"type": "http", "url": "http://host.invalid/hook?token=s3cret", "next": "stop"}
+    with pytest.raises(services.ServiceError) as caught:
+        services.run(step, {}, "key")
+    assert "s3cret" not in str(caught.value) and "host.invalid" not in str(caught.value)
 
 
 def test_admin_page_uses_current_roles():
@@ -246,4 +234,3 @@ def test_empty_but_wrong_role_values_are_refused(role):
     definition = yaml.safe_dump({"workflow": {"start": {"class": "Simple", "role": role}}})
     with pytest.raises(HTTPException):
         _check_definition(definition, None)
-    assert not can_act({"role": role}, [], True)

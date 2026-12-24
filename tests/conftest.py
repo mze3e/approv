@@ -45,6 +45,7 @@ SAMPLE_CONFIG = Path(__file__).resolve().parent / "sample_config"
 
 def _start_app(tmp_path, monkeypatch, demo: bool, config: Path | None = SAMPLE_CONFIG):
     monkeypatch.setenv("APPROV_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("APPROV_WORKER_SECONDS", "0")
     for name in ("APPROV_SECRET_KEY", "APPROV_ADMIN_PASSWORD", "APPROV_REMOTE",
                  "APPROV_S3_ENDPOINT", "APPROV_BACKUP", "APPROV_SEED_DEMO", "APPROV_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)

@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-import logging
-
-import yaml
 from fastapi import APIRouter, Depends, Query
 
 from approv.api.dependencies import get_current_user, get_db, require_admin
 from approv.api.schemas import TaskItem
-from approv.access import can_act_on_instance
+from approv.access import can_do_task
 from approv.db import Database
 from approv.models import UserContext
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -23,34 +18,30 @@ def get_pending_tasks(
     current_user: UserContext = Depends(get_current_user),
     db: Database = Depends(get_db),
 ):
-    """Get workflow instances that are waiting for the current user."""
+    """Get the tasks waiting for the current user, the most urgent first."""
     rows = db.execute_read(
-        """SELECT wi.instance_id, wi.wf_def_id, wd.name as wf_def_name, wi.current_status,
-                  wi.assigned_role, wi.started_by as starter_id, u.username as started_by,
-                  wi.created_at, wi.updated_at, wi.completed_at, wd.workflow_yaml
-           FROM workflow_instances wi
+        """SELECT t.task_id, t.step, t.roles_json, t.assignee_id, t.allow_self, t.due_at, t.activation, wi.instance_id, wi.wf_def_id, wd.name AS wf_def_name,
+                  wi.current_status, wi.assigned_role, wi.started_by AS starter_id,
+                  u.username AS started_by, wi.created_at, wi.updated_at, wi.completed_at
+           FROM tasks t
+           JOIN workflow_instances wi ON wi.instance_id = t.instance_id
            JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id
            JOIN users u ON wi.started_by = u.user_id
-           WHERE wi.completed_at IS NULL
-           ORDER BY wi.updated_at DESC"""
+           WHERE t.status = 'open' AND wi.completed_at IS NULL
+           ORDER BY t.due_at NULLS LAST, wi.updated_at DESC, t.task_id"""
     )
-
-    configs: dict[str, dict] = {}
-    pending = []
-    for row in rows:
-        source = row.pop("workflow_yaml")
-        instance = {**row, "started_by": row.pop("starter_id")}
-        try:
-            if source not in configs:
-                configs[source] = yaml.safe_load(source)
-            waiting = can_act_on_instance(configs[source], instance, current_user)
-        except Exception:
-            # One broken definition must not hide everyone else's tasks.
-            logger.exception("Cannot read the workflow for case %s", row["instance_id"])
-            continue
-        if waiting:
-            pending.append(TaskItem(**row))
-    return pending
+    decided = {
+        (r["instance_id"], r["activation"])
+        for r in db.execute_read(
+            "SELECT instance_id, activation FROM tasks WHERE status = 'done' AND completed_by = ?",
+            (current_user.user_id,),
+        )
+    }
+    return [
+        TaskItem(**row) for row in rows
+        if can_do_task(row, row["wf_def_id"], row["starter_id"], current_user)
+        and (row["instance_id"], row["activation"]) not in decided
+    ]
 
 
 @router.get("/history", response_model=list[TaskItem])

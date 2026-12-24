@@ -33,7 +33,8 @@ others reach it, put a proxy that provides HTTPS in front.
 1. The first screen asks for the **setup code** printed in the terminal (or in
    `docker logs`), your organisation's name, and an administrator password.
    Optionally give a place to copy the data to, such as `s3://my-bucket/approv`.
-2. Sign in. On **User Admin**, create a user with the `APPROVER` role and, for
+2. Sign in. Five workflows are ready: purchase, leave, expense, supplier
+   onboarding and IT access. On **User Admin**, create a user with the `APPROVER` role and, for
    large amounts, one with the `FINANCE` role.
 3. On the home page, start **Purchase request**, fill in the item and amount,
    and press **Submit**.
@@ -42,8 +43,8 @@ others reach it, put a proxy that provides HTTPS in front.
 
 The audit trail under the form shows who did what and when.
 
-To try sample users instead (`admin`, `requester`, `manager`, `finance`), start
-with `APPROV_SEED_DEMO=1` on empty data. Each password is the username. Never use this on a server others can
+To try sample users instead (`admin`, `requester`, `manager`, `finance`, `hr`,
+`legal`, `security`, `it`, `director`), start with `APPROV_SEED_DEMO=1` on empty data. Each password is the username. Never use this on a server others can
 reach.
 
 ## Sign in with Microsoft Entra ID
@@ -122,7 +123,9 @@ the new version:
 approv import-sqlite approv.db
 ```
 
-Users, passwords, cases and audit entries keep their numbers. The S3 backup
+Users, passwords, cases and audit entries keep their numbers. Old workflow
+definitions keep working; `approv convert workflow.yaml --form form.yaml` prints
+one in the current format. The S3 backup
 settings `APPROV_S3_BUCKET` and `APPROV_DB_PATH` are no longer used.
 
 ## Access rules
@@ -135,8 +138,64 @@ settings `APPROV_S3_BUCKET` and `APPROV_DB_PATH` are no longer used.
   Workflow roles**). `ADMIN` is always for everything.
 - A case is visible to its starter, anyone who has acted on it, whoever can act
   next, administrators and audit reviewers.
-- `on_reject` on a step names where the Reject button leads.
+- With `require: all`, each approval must come from a different person.
 - **User Admin → Access check** shows why someone can or cannot see a case.
+
+## Writing workflows
+
+Edit them on **Workflow Admin**. Saving makes a new version; cases already
+running finish on the version they started with. The shipped ones, in
+[`approv/templates`](approv/templates), are the examples to copy from.
+
+```yaml
+format: 2
+name: Purchase request
+start: {next: request}          # add roles: [...] to limit who may start
+steps:
+  request: {type: task, assign: starter, actions: {submit: manager}}
+  manager:
+    type: task
+    roles: [APPROVER]
+    fields: []                  # fields editable here (comments always are)
+    due: 2wd
+    actions:
+      approve:
+        - {if: "amount <= 1000", to: done}
+        - {to: finance}
+      send_back: request
+      reject: stop
+  finance: {type: task, roles: [FINANCE], fields: [], actions: {approve: done, reject: stop}}
+  done: {type: end, outcome: approved}
+```
+
+| Step type | Settings |
+|---|---|
+| `task` | `actions`, and one of `roles`, `users` or `assign: starter`; `require: all` (one approval from each role); `title`, `fields`, `due`, `remind_after`, `escalate_after` with `escalate_to` |
+| `decision` | `routes`, or a `table` of `columns`, `rules` and `default` |
+| `parallel` | `branches`, `next`, `join: all` (default) or `any`; a branch ends at the target `join` |
+| `timer` | `wait`, `next` |
+| `subworkflow` | `workflow` (its name), `next`, `input`, `output`; `child_outcome` holds how it ended |
+| `email`, `sms`, `http` | who or what to send, `next`, `retries`, `on_error`; `http` can `save_as` the reply |
+| `set` | `values` (field: expression), `next` |
+| `end` | `outcome` |
+
+- `stop` ends the case. A branch that reaches an end stops the other branches.
+- Conditions use case fields with `and`, `or`, `not`, comparisons, `in`,
+  arithmetic, `len`, `lower`, `number`, `today`, `days_between` and
+  `field('name with spaces')`. A comparison with an empty value is false, so make
+  "false" lead to the more careful path.
+- Times are `30m`, `4h`, `2d`, or working time `4wh`, `2wd`, following the
+  workflow's `calendar` (`timezone`, `workdays`, `start`, `end`, `holidays`;
+  Monday to Friday 09:00-17:00 UTC unless set).
+
+## Emails and calls to other services
+
+These run after the person's click, and are retried if they fail. What still
+fails waits on **Workflow Admin → Jobs** to be retried or skipped. A server that
+stops during a call makes it again on restart, so a service may get it twice;
+web requests carry an `Idempotency-Key` header for that. Email needs `SMTP_HOST`
+(and `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`); without it, mail is
+only logged.
 
 ## Audit trail
 

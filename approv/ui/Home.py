@@ -167,13 +167,14 @@ def show_home():
             st.error(f"Failed to load form: {e}")
             return
 
-        st.caption(f"Status: **{form_spec['status']}**")
+        title = form_spec.get("step_title") or form_spec["status"]
+        due = f" · due {form_spec['due_at'][:16]} UTC" if form_spec.get("due_at") else ""
+        st.caption(f"Step: **{title}**{due}")
 
         if form_spec["status"] == "stop":
-            st.success("Workflow completed.")
-            # Show audit trail
             try:
                 wf = client.get_workflow(instance_id)
+                st.success(f"Workflow finished: {wf.get('outcome') or 'completed'}.")
                 render_audit_trail(wf.get("audit_trail", []))
             except Exception:
                 pass
@@ -190,7 +191,7 @@ def show_home():
 
         if action_key and field_values is not None:
             try:
-                result = client.submit_action(instance_id, action_key, field_values)
+                result = client.submit_action(instance_id, action_key, field_values, form_spec.get("task_id"))
                 st.session_state.active_instance_id = result["instance_id"]
                 st.rerun()
             except ValidationError as e:
@@ -200,6 +201,15 @@ def show_home():
                 # Kept across the rerun so the page shows the current state with the reason.
                 st.session_state.action_error = f"Action failed: {e}"
                 st.rerun()
+
+        if form_spec.get("can_cancel"):
+            with st.expander("Cancel this request"):
+                if st.button("Yes, cancel it"):
+                    try:
+                        client.cancel_workflow(instance_id)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Could not cancel: {e}")
 
         # Show audit trail below form
         st.divider()

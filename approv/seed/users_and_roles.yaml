@@ -5,6 +5,11 @@ User:
   requester: {}
   manager: {}
   finance: {}
+  hr: {}
+  legal: {}
+  security: {}
+  it: {}
+  director: {}
 
 Role:
   ADMIN:
@@ -24,6 +29,21 @@ Role:
     Permissions:
       - view_tasks
       - complete_tasks
+  HR:
+    Description: Records leave
+    Users: ['hr']
+  LEGAL:
+    Description: Checks contracts
+    Users: ['legal']
+  SECURITY:
+    Description: Checks data security
+    Users: ['security']
+  IT:
+    Description: Manages system access
+    Users: ['it']
+  DIRECTOR:
+    Description: Approves large spending
+    Users: ['director']
   REVIEWER:
     Description: Can read every case and its history
     Permissions:

@@ -1,0 +1,16 @@
+form:
+  fields:
+    status: {title: Status, type: text_input, editable: false}
+    what: {title: "What was it for?", type: text_input}
+    category: {title: Category, type: selectbox, options: [Travel, Meals, Equipment, Other]}
+    amount: {title: Amount, type: number_input}
+    receipt: {title: Receipt reference, type: text_input}
+    comments: {title: Comments, type: text_area}
+  actions:
+    save: {title: Save}
+    submit: {title: Submit}
+    approve: {title: Approve}
+    paid: {title: Paid}
+    send_back: {title: Send back}
+    reject: {title: Reject}
+  permissions: {}

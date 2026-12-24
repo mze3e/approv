@@ -1,0 +1,44 @@
+format: 2
+name: "Purchase request"
+description: "A manager approves; Finance also approves large amounts"
+roles:
+  APPROVER: Approves requests
+  FINANCE: Approves large amounts
+start:
+  next: request
+steps:
+  request:
+    type: task
+    title: Describe the purchase
+    assign: starter
+    actions:
+      submit: manager
+  manager:
+    type: task
+    title: Manager approval
+    roles: [APPROVER]
+    fields: []
+    due: 2wd
+    remind_after: 1wd
+    actions:
+      approve:
+        # Written so that a missing amount goes to Finance.
+        - {if: "amount <= 1000", to: approved, label: Approved}
+        - {to: finance, label: Approved; needs Finance}
+      send_back: request
+      reject: rejected
+  finance:
+    type: task
+    title: Finance approval
+    roles: [FINANCE]
+    fields: []
+    due: 3wd
+    actions:
+      approve: approved
+      reject: rejected
+  approved:
+    type: end
+    outcome: approved
+  rejected:
+    type: end
+    outcome: rejected

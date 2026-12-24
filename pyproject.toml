@@ -35,4 +35,4 @@ approv = "approv.cli:cli"
 include = ["approv*"]
 
 [tool.setuptools.package-data]
-approv = ["seed/*.yaml"]
+approv = ["seed/*.yaml", "templates/*/*.yaml"]

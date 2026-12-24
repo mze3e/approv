@@ -92,11 +92,16 @@ class ApprovClient:
     def get_workflow(self, instance_id: int) -> dict:
         return self._get(f"/workflows/{instance_id}")
 
-    def submit_action(self, instance_id: int, action: str, field_values: dict) -> dict:
+    def submit_action(
+        self, instance_id: int, action: str, field_values: dict, task_id: int | None = None
+    ) -> dict:
         return self._post(
             f"/workflows/{instance_id}/action",
-            {"action": action, "field_values": field_values},
+            {"action": action, "field_values": field_values, "task_id": task_id},
         )
+
+    def cancel_workflow(self, instance_id: int) -> dict:
+        return self._post(f"/workflows/{instance_id}/cancel")
 
     def get_audit_trail(self, instance_id: int) -> list:
         return self._get(f"/workflows/{instance_id}/audit")
@@ -130,6 +135,23 @@ class ApprovClient:
 
     def update_workflow_definition(self, wf_def_id: int, data: dict) -> dict:
         return self._put(f"/admin/workflow-definitions/{wf_def_id}", data)
+
+    # --- Admin: templates and jobs ---
+
+    def get_templates(self) -> list:
+        return self._get("/admin/templates")
+
+    def install_template(self, key: str) -> dict:
+        return self._post(f"/admin/templates/{key}")
+
+    def get_jobs(self, status: str = "failed") -> list:
+        return self._get("/admin/jobs", params={"status": status})
+
+    def retry_job(self, job_id: int) -> dict:
+        return self._post(f"/admin/jobs/{job_id}/retry")
+
+    def skip_job(self, job_id: int) -> dict:
+        return self._post(f"/admin/jobs/{job_id}/skip")
 
     # --- Admin: Users ---
 

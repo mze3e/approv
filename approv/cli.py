@@ -257,6 +257,22 @@ def verify_audit(data):
 
 
 @cli.command()
+@click.argument("workflow_file", type=click.Path(exists=True, dir_okay=False))
+@click.option("--form", "form_file", type=click.Path(exists=True, dir_okay=False), required=True,
+              help="The form that goes with it; its actions decide the new routes.")
+def convert(workflow_file, form_file):
+    """Print a 1.x workflow definition in the current format."""
+    import yaml
+
+    from approv import definition
+
+    config = _fail_cleanly(
+        lambda: definition.load(Path(workflow_file).read_text(), Path(form_file).read_text())
+    )
+    click.echo(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), nl=False)
+
+
+@cli.command()
 @click.argument("query")
 @_data_option
 def sql(query, data):

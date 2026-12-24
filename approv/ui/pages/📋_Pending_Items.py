@@ -30,14 +30,14 @@ else:
         with st.container(border=True):
             col1, col2, col3, col4 = st.columns([3, 2, 2, 1])
             col1.write(f"**{task['wf_def_name']}**")
-            col2.write(f"Status: `{task['current_status']}`")
-            col3.write(f"Role: `{task.get('assigned_role', 'N/A')}`")
-            if col4.button("Open", key=f"open_{task['instance_id']}"):
+            col2.write(f"Step: `{task.get('step') or task['current_status']}`")
+            col3.write(f"Due: {task['due_at'][:16]} UTC" if task.get("due_at") else "No due date")
+            if col4.button("Open", key=f"open_{task['task_id']}"):
                 st.session_state.active_instance_id = task["instance_id"]
                 st.switch_page("Home.py")
 
     st.divider()
     st.subheader("Summary")
     df = pd.DataFrame(tasks)
-    display_cols = [c for c in ["instance_id", "wf_def_name", "current_status", "assigned_role", "updated_at"] if c in df.columns]
+    display_cols = [c for c in ["instance_id", "wf_def_name", "step", "due_at", "updated_at"] if c in df.columns]
     st.dataframe(df[display_cols], width="stretch")

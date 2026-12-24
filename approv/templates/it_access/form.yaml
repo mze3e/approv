@@ -1,0 +1,15 @@
+form:
+  fields:
+    status: {title: Status, type: text_input, editable: false}
+    system: {title: "Which system?", type: text_input}
+    duration: {title: "For how long?", type: selectbox, options: [30 days, Permanent]}
+    reason: {title: "Why?", type: text_area}
+    comments: {title: Comments, type: text_area}
+  actions:
+    save: {title: Save}
+    submit: {title: Submit}
+    approve: {title: Approve}
+    granted: {title: Access granted}
+    removed: {title: Access removed}
+    reject: {title: Reject}
+  permissions: {}

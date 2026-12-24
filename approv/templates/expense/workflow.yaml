@@ -1,0 +1,60 @@
+format: 2
+name: "Expense claim"
+description: "Small claims go straight to Finance; larger ones need a manager or director"
+roles:
+  APPROVER: Approves requests
+  DIRECTOR: Approves large spending
+  FINANCE: Approves large amounts
+start:
+  next: claim
+steps:
+  claim:
+    type: task
+    title: Enter the expense
+    assign: starter
+    actions:
+      submit: triage
+  triage:
+    type: decision
+    table:
+      columns: [amount, category]
+      rules:
+        - ["<= 100", "*", finance]
+        - ["<= 2000", "*", manager]
+        - ["<= 5000", Travel, manager]
+      default: director
+  manager:
+    type: task
+    title: Manager approval
+    roles: [APPROVER]
+    fields: []
+    due: 3wd
+    actions:
+      approve: finance
+      send_back: claim
+      reject: rejected
+  director:
+    type: task
+    title: Director approval
+    roles: [DIRECTOR]
+    fields: []
+    due: 5wd
+    actions:
+      approve: finance
+      send_back: claim
+      reject: rejected
+  finance:
+    type: task
+    title: Finance pays the claim
+    roles: [FINANCE]
+    fields: []
+    actions:
+      paid: approved
+      send_back: claim
+      reject: rejected
+  approved:
+    type: end
+    outcome: approved
+  rejected:
+    type: end
+    outcome: rejected
