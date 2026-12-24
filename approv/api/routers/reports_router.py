@@ -5,10 +5,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from approv import reporting
+from approv import ai, reporting
+from approv.ai import query as ai_query
 from approv.access import ADMIN_ROLE
 from approv.api.dependencies import get_current_user, get_db
-from approv.api.schemas import ReportRequest, SavedReport
+from approv.api.schemas import Answer, AskRequest, ReportRequest, SavedReport
 from approv.db import Database
 from approv.models import UserContext
 
@@ -57,6 +58,23 @@ def run_report(
         content=content, media_type=MEDIA[req.format],
         headers={"Content-Disposition": f"attachment; filename=report.{req.format}"},
     )
+
+
+@router.post("/ask", response_model=Answer)
+def ask(
+    req: AskRequest,
+    current_user: UserContext = Depends(reporter),
+    db: Database = Depends(get_db),
+):
+    """Write a query for a question. It is returned to be read, then run like any other."""
+    if not ai.available():
+        raise HTTPException(status_code=409, detail="AI features are off: no API key is set")
+    if not req.question.strip():
+        raise HTTPException(status_code=422, detail="Ask a question")
+    try:
+        return ai_query.question(req.question, reporting.dataset(db, current_user, req.as_of))
+    except ai.AIError as e:
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 @router.post("")

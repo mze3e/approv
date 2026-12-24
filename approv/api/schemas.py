@@ -52,6 +52,7 @@ class UserInfo(BaseModel):
     roles: list[str]
     permissions: list[str] = []
     auth_source: str = "local"
+    ai: bool = False  # whether AI features are on
     workflow_roles: list[WorkflowRole] = []
 
 
@@ -147,6 +148,44 @@ class Attachment(BaseModel):
     can_remove: bool = False
 
 
+class AgentRun(BaseModel):
+    step: str
+    model: str
+    at: str
+    inputs: dict[str, Any]
+    outputs: dict[str, Any]
+    confidence: float
+    reason: str
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None
+
+
+class DraftRequest(BaseModel):
+    prompt: str
+    model: dict[str, Any] | None = None  # the designer's choices to change
+
+
+class Draft(BaseModel):
+    model: dict[str, Any]
+    notes: str
+    workflow_yaml: str
+    form_yaml: str
+    path: list[str] = []
+    outcome: str | None = None
+
+
+class AskRequest(BaseModel):
+    question: str
+    as_of: date | None = None
+
+
+class Answer(BaseModel):
+    sql: str
+    explanation: str
+    model: str
+
+
 class CheckRequest(BaseModel):
     workflow_yaml: str
     form_yaml: str
@@ -227,6 +266,7 @@ class UserCreateRequest(BaseModel):
     phone: str | None = None
     password: str
     role_ids: list[int] = []
+    agent: bool = False  # an account for software, such as the MCP server
 
 
 class UserUpdateRequest(BaseModel):

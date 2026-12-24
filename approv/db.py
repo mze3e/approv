@@ -120,6 +120,15 @@ _REPORT_TABLES = {
     }, "report_id", ["name"]),
 }
 
+# Added by migration 006, for agent steps.
+_AGENT_TABLES = {
+    "agent_runs": ({
+        "run_id": NUMBER, "instance_id": NUMBER, "step": TEXT, "model": TEXT, "inputs_json": TEXT,
+        "outputs_json": TEXT, "confidence_pct": NUMBER, "reason": TEXT, "input_tokens": NUMBER,
+        "output_tokens": NUMBER, "cost_microusd": NUMBER, "created_at": TIME,
+    }, "run_id", []),
+}
+
 _DEFINED = {
     **{
         name: ({**columns, **_NEW_COLUMNS.get(name, {}), **_ENGINE_COLUMNS.get(name, {})}, key, unique)
@@ -129,6 +138,7 @@ _DEFINED = {
     **_ENGINE_TABLES,
     **_USE_TABLES,
     **_REPORT_TABLES,
+    **_AGENT_TABLES,
 }
 TABLES = {
     name: ({**columns, **_USE_COLUMNS.get(name, {}), **_REPORT_COLUMNS.get(name, {})}, key, unique)
@@ -142,6 +152,7 @@ ID_COLUMNS = {
     "audit_trail": "audit_id", "role_mappings": "mapping_id",
     "workflow_versions": "version_id", "tasks": "task_id", "jobs": "job_id",
     "delegations": "delegation_id", "attachments": "attachment_id", "reports": "report_id",
+    "agent_runs": "run_id",
 }
 
 
@@ -303,12 +314,18 @@ def _add_reports(tx) -> None:
         tx.create_table(name, columns, key, unique)
 
 
+def _add_agents(tx) -> None:
+    for name, (columns, key, unique) in _AGENT_TABLES.items():
+        tx.create_table(name, columns, key, unique)
+
+
 MIGRATIONS = [
     ("001_initial", _create_tables),
     ("002_access_and_audit_chain", _add_access_and_audit_chain),
     ("003_workflow_engine", _add_engine),
     ("004_everyday_use", _add_everyday_use),
     ("005_reports_and_retention", _add_reports),
+    ("006_agents", _add_agents),
 ]
 
 

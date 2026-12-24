@@ -246,6 +246,9 @@ def _clear(db: Database, instance_id: int, days: int) -> None:
             if job["status"] in ("pending", "running", "failed"):
                 changes["status"] = "cancelled"
             tx.update("jobs", job["job_id"], changes)
+        # The record of what an agent was given and answered is case data too.
+        for run in tx.read("SELECT run_id FROM agent_runs WHERE instance_id = ?", (instance_id,)):
+            tx.update("agent_runs", run["run_id"], {"inputs_json": "{}", "outputs_json": "{}", "reason": ""})
         attached = tx.read(
             "SELECT attachment_id, sha256 FROM attachments WHERE instance_id = ?", (instance_id,)
         )

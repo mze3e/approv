@@ -11,10 +11,10 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from approv import definition, designer, files, forms, settings
-from approv.access import ADMIN_ROLE, actionable_tasks, can_view
+from approv.access import ADMIN_ROLE, actionable_tasks, agent_may_act, can_view
 from approv.api.dependencies import get_current_user, get_db
 from approv.api.schemas import (
-    ActionRequest, Attachment, CommentRequest, WorkflowCreateRequest, WorkflowInstanceResponse,
+    ActionRequest, AgentRun, Attachment, CommentRequest, WorkflowCreateRequest, WorkflowInstanceResponse,
 )
 from approv.db import Database, now
 from approv.engine import Case, current_version, start_case
@@ -168,6 +168,8 @@ def submit_action(
                 case.on_behalf = (principal.user_id, principal.username)
             # Only what this step lets the person change is checked and kept.
             step = case.config["steps"][task["step"]]
+            if not agent_may_act(step, instance["started_by"], current_user):
+                raise HTTPException(status_code=403, detail="A person has to act on this step")
             changes = forms.clean(
                 form_config, step, definition.editable(step, values), case.data, req.action,
                 forms.editable_names(builder, step, principal.roles_for(instance["wf_def_id"])),
@@ -203,6 +205,26 @@ def cancel_workflow(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return _response(db, instance_id)
+
+
+@router.get("/{instance_id}/agent-runs", response_model=list[AgentRun])
+def agent_runs(
+    instance_id: int,
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    """What agents were given and answered on this case, and what that cost."""
+    _load_viewable(db, instance_id, current_user)
+    rows = db.execute_read(
+        "SELECT * FROM agent_runs WHERE instance_id = ? ORDER BY run_id", (instance_id,)
+    )
+    return [AgentRun(
+        step=r["step"], model=r["model"], at=r["created_at"], reason=r["reason"] or "",
+        inputs=json.loads(r["inputs_json"] or "{}"), outputs=json.loads(r["outputs_json"] or "{}"),
+        confidence=r["confidence_pct"] / 100, input_tokens=r["input_tokens"],
+        output_tokens=r["output_tokens"],
+        cost_usd=None if r["cost_microusd"] is None else r["cost_microusd"] / 1_000_000,
+    ) for r in rows]
 
 
 @router.get("/{instance_id}/audit")

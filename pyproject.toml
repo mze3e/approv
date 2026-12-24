@@ -24,11 +24,13 @@ dependencies = [
     "python-multipart",
     "streamlit[auth]>=1.60",
     "requests",
+    "anthropic>=2.25,<3",
 ]
 
 [project.optional-dependencies]
 sms = ["twilio"]
-dev = ["pytest>=8", "flake8>=7"]
+mcp = ["mcp>=2,<3"]
+dev = ["pytest>=8", "flake8>=7", "mcp>=2,<3"]
 
 [project.scripts]
 approv = "approv.cli:cli"
@@ -37,4 +39,4 @@ approv = "approv.cli:cli"
 include = ["approv*"]
 
 [tool.setuptools.package-data]
-approv = ["seed/*.yaml", "templates/*/*.yaml"]
+approv = ["seed/*.yaml", "templates/*/*.yaml", "ai/*.yaml"]

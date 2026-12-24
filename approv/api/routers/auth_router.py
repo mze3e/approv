@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from approv import oidc, sso
+from approv import ai, oidc, sso
 from approv.api.auth import SSO_TOKEN_EXPIRE_HOURS, create_access_token, verify_password
 from approv.api.dependencies import get_current_user, get_db, load_context
 from approv.api.schemas import LoginRequest, LoginResponse, SsoRequest, UserInfo
@@ -18,7 +18,7 @@ router = APIRouter()
 def login(req: LoginRequest, db: Database = Depends(get_db)):
     user = db.execute_read_one(
         "SELECT user_id, username, email, password_hash, is_active FROM users "
-        "WHERE username = ? AND COALESCE(auth_source, 'local') = 'local'",
+        "WHERE username = ? AND COALESCE(auth_source, 'local') IN ('local', 'agent')",
         (req.username,),
     )
     if not user:
@@ -87,7 +87,7 @@ def get_me(
     db: Database = Depends(get_db),
 ):
     user = db.execute_read_one(
-        "SELECT user_id, username, email FROM users WHERE user_id = ?",
+        "SELECT user_id, username, email, auth_source FROM users WHERE user_id = ?",
         (current_user.user_id,),
     )
     if not user:
@@ -99,4 +99,6 @@ def get_me(
         email=user.get("email"),
         roles=current_user.roles,
         permissions=current_user.permissions,
+        auth_source=user["auth_source"] or "local",
+        ai=ai.available(),
     )

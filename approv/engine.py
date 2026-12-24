@@ -13,8 +13,8 @@ import json
 import os
 from datetime import datetime
 
+from approv import ai, expr
 from approv import definition as definitions
-from approv import expr
 from approv.definition import END, JOIN, cell_expression
 from approv.worktime import Calendar
 
@@ -212,6 +212,11 @@ class Case:
                 return self._job(token, target, "timer", self.calendar.add(now(), step["wait"]))
             elif kind in SERVICES:
                 return self._job(token, target, kind, max_attempts=1 + step.get("retries", DEFAULT_RETRIES))
+            elif kind == "agent":
+                if ai.available():
+                    return self._job(token, target, "agent", max_attempts=1 + DEFAULT_RETRIES)
+                self.record(target, "AI is off", "A person fills this in", system=True)
+                target = definitions.review_step(target)
             else:
                 return self._start_child(token, target, step)
 
@@ -359,8 +364,24 @@ class Case:
         self.move(job["token_id"], target, job["step"])
         self.save()
 
+    def agent_finished(self, job: dict, values: dict, note: str, sure: bool = False):
+        """Keep an agent's values and go on, to a person unless the step allows otherwise."""
+        name = job["step"]
+        step = self.config["steps"][name]
+        self.data.update(values)
+        self.record(name, "Agent filled in" if values else "Agent gave no answer", note, system=True)
+        if values and sure and step.get("auto"):
+            target, _ = definitions.route(step["next"], self.data)
+        else:
+            target = definitions.review_step(name)
+        self.move(job["token_id"], target, name)
+        self.save()
+
     def job_gave_up(self, job: dict, note: str) -> bool:
-        """Follow ``on_error`` if the step has one."""
+        """Follow ``on_error`` if the step has one; an agent's work goes to a person."""
+        if job["kind"] == "agent":
+            self.agent_finished(job, {}, note)
+            return True
         self.record(job["step"], note, system=True)
         step = self.config["steps"][job["step"]]
         if "on_error" not in step:

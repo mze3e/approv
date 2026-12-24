@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from approv.api.auth import verify_token
-from approv.access import ADMIN_ROLE
+from approv.access import ADMIN_ROLE, AGENT
 from approv.db import Database, db_manager, now
 from approv.models import UserContext
 
@@ -41,6 +41,7 @@ def get_current_user(
 
 def load_context(db: Database, user_id: int, username: str, stand_ins: bool = True) -> UserContext:
     """Everything the account may do, read now."""
+    account = db.execute_read_one("SELECT auth_source FROM users WHERE user_id = ?", (user_id,))
     roles = db.execute_read(
         """SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id
            WHERE ur.user_id = ? AND r.is_active = 1 ORDER BY r.role_id""",
@@ -75,7 +76,10 @@ def load_context(db: Database, user_id: int, username: str, stand_ins: bool = Tr
     return UserContext(
         user_id=user_id,
         username=username,
-        roles=[r["role_name"] for r in roles],
+        is_agent=bool(account) and account["auth_source"] == AGENT,
+        # ADMIN is never an agent's, whatever the data says.
+        roles=[r["role_name"] for r in roles
+               if not (account and account["auth_source"] == AGENT and r["role_name"] == ADMIN_ROLE)],
         permissions=[p["permission_name"] for p in permissions],
         workflow_roles=workflow_roles,
         workflow_permissions=workflow_permissions,

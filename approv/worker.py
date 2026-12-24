@@ -14,7 +14,8 @@ import os
 import threading
 from datetime import datetime, timedelta
 
-from approv import services
+from approv import ai, files, services
+from approv.ai import agents
 from approv.db import Database, now
 from approv.engine import Case
 
@@ -81,6 +82,9 @@ def _run(db: Database, job_id: int) -> None:
     from approv import definition
 
     step = definition.load(case["workflow_yaml"], case["form_yaml"])["steps"][job["step"]]
+    if job["kind"] == "agent":
+        _run_agent(db, job, step, json.loads(case["form_data"]))
+        return
     try:
         note, result = services.run(step, json.loads(case["form_data"]), f"approv-job-{job_id}")
     except services.ServiceError as e:
@@ -92,6 +96,58 @@ def _run(db: Database, job_id: int) -> None:
             return
         tx.update("jobs", job_id, {"status": "done", "last_error": ""})
         Case(tx, job["instance_id"]).job_succeeded(job, result, note)
+
+
+def _run_agent(db: Database, job: dict, step: dict, data: dict) -> None:
+    job_id = job["job_id"]
+    attached = []
+    if step.get("attachments"):
+        try:
+            for row in db.execute_read(
+                "SELECT name, sha256 FROM attachments WHERE instance_id = ? AND removed_at IS NULL "
+                "ORDER BY attachment_id", (job["instance_id"],),
+            ):
+                attached.append((row["name"], files.load(db.path, row["sha256"], db.store.remote)))
+        except OSError:
+            _fail(db, job_id, "An attached file could not be read")
+            return
+    try:
+        result = agents.run(step, data, attached)
+    except ai.Refused as e:
+        result, refused = None, e
+    except ai.AIError as e:
+        _fail(db, job_id, str(e))
+        return
+    with db.transaction() as tx:
+        # Cancelled meanwhile, perhaps because the case's data was removed.
+        if tx.get("jobs", job_id)["status"] != "running":
+            return
+        tx.update("jobs", job_id, {"status": "done", "last_error": ""})
+        case = Case(tx, job["instance_id"])
+        if result is None:
+            _record_run(tx, job, refused.reply, note=str(refused))
+            case.agent_finished(job, {}, str(refused))
+            return
+        sure = result["confidence"] >= step.get("confidence", agents.CONFIDENCE)
+        _record_run(tx, job, result["reply"], result, note=result["reason"])
+        note = f"{result['reply'].model}, confidence {result['confidence']:.2f}. {result['reason']}"
+        # A value the agent did not find leaves what is there alone.
+        values = {k: v for k, v in result["values"].items() if v is not None}
+        case.agent_finished(job, values, note[:1000], sure)
+
+
+def _record_run(tx, job: dict, reply, result: dict | None = None, note: str = "") -> None:
+    """What an agent was given, what it answered and what that cost."""
+    cost = reply.cost_usd if reply else None
+    tx.insert("agent_runs", {
+        "instance_id": job["instance_id"], "step": job["step"], "model": reply.model if reply else "",
+        "inputs_json": json.dumps(result["inputs"] if result else {}),
+        "outputs_json": json.dumps(result["values"] if result else {}),
+        "confidence_pct": round(result["confidence"] * 100) if result else 0, "reason": note,
+        "input_tokens": reply.input_tokens if reply else 0,
+        "output_tokens": reply.output_tokens if reply else 0,
+        "cost_microusd": None if cost is None else round(cost * 1_000_000),
+    })
 
 
 def _fail(db: Database, job_id: int, error: str) -> None:
@@ -113,7 +169,7 @@ def _record_failure(db: Database, job_id: int, error: str, follow_on_error: bool
             tx.update("jobs", job_id, {"status": "pending", "run_at": now() + delay, "last_error": error})
             return
         tx.update("jobs", job_id, {"status": "failed", "last_error": error})
-        if follow_on_error and job["kind"] in ("email", "sms", "http") and Case(tx, job["instance_id"]).job_gave_up(job, error):
+        if follow_on_error and job["kind"] in ("email", "sms", "http", "agent") and Case(tx, job["instance_id"]).job_gave_up(job, error):
             tx.update("jobs", job_id, {"status": "skipped"})
 
 

@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import Delegation, DelegationRequest, Person, ReassignRequest, TaskItem
-from approv.access import ADMIN_ROLE, acting_as, already_approved, is_eligible
+from approv.access import ADMIN_ROLE, acting_as, agent_may_act, already_approved, is_eligible
 from approv.engine import Case
 from approv.db import Database, now
 from approv.models import UserContext
@@ -79,6 +79,9 @@ def claim(task_id: int, current_user: UserContext = Depends(get_current_user), d
         task, case = _open_task(tx, task_id)
         if task["roles_json"] == "[]" or not is_eligible(task, case["wf_def_id"], case["started_by"], current_user):
             raise HTTPException(status_code=403, detail="This task is not open for you to claim")
+        step = Case(tx, task["instance_id"]).config["steps"][task["step"]]
+        if not agent_may_act(step, case["started_by"], current_user):
+            raise HTTPException(status_code=403, detail="A person has to act on this step")
         if task["claimed_by"]:
             raise HTTPException(status_code=409, detail="Someone has already claimed this task")
         if already_approved(tx.read, task, current_user.user_id):

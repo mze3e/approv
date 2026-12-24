@@ -109,6 +109,15 @@ class ApprovClient:
     def get_diagram(self, instance_id: int) -> str:
         return self._get(f"/workflows/{instance_id}/diagram")["diagram"]
 
+    def get_agent_runs(self, instance_id: int) -> list:
+        return self._get(f"/workflows/{instance_id}/agent-runs")
+
+    def draft_workflow(self, prompt: str, model: dict | None = None) -> dict:
+        return self._post("/admin/definitions/draft", {"prompt": prompt, "model": model})
+
+    def ask(self, question: str, as_of: str | None = None) -> dict:
+        return self._post("/reports/ask", {"question": question, "as_of": as_of})
+
     def add_comment(self, instance_id: int, text: str) -> dict:
         return self._post(f"/workflows/{instance_id}/comments", {"text": text})
 

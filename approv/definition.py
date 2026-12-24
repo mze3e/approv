@@ -6,20 +6,25 @@ converted when read (``approv convert`` prints the result).
 
 from __future__ import annotations
 
+import re
+
 import yaml
 
 from approv import expr, forms
+from approv.ai import agents
 from approv.worktime import Calendar, parse_duration
 
 FORMAT = 2
 END, JOIN = "stop", "join"
+# The task on which a person confirms an agent step's work.
+REVIEW = "__review"
 # With require: all, these end the step as soon as one person chooses them.
 ENDS_AT_ONCE = ("reject", "send_back")
 # type -> (required settings, optional settings)
 TYPES = {
     "task": ({"actions"}, {"title", "roles", "users", "assign", "require", "due", "remind_after",
                            "escalate_after", "escalate_to", "allow_self_approval", "fields",
-                           "hidden", "strict_reject"}),
+                           "hidden", "strict_reject", "allow_agents"}),
     "decision": (set(), {"routes", "table"}),
     "set": ({"next"}, {"values"}),
     "parallel": ({"branches", "next"}, {"join"}),
@@ -28,6 +33,9 @@ TYPES = {
     "sms": ({"next"}, {"to", "to_field", "message", "on_error", "retries"}),
     "http": ({"url", "next"}, {"method", "headers", "body", "save_as", "on_error", "retries"}),
     "subworkflow": ({"workflow", "next"}, {"input", "output"}),
+    "agent": ({"mode", "instructions", "review", "next"},
+              {"title", "input", "attachments", "output", "save_as", "choices", "confidence", "auto",
+               "on_reject", "due"}),
     "end": (set(), {"outcome"}),
 }
 
@@ -53,7 +61,54 @@ def load(workflow_yaml: str, form_yaml: str | None = None) -> dict:
             forms.check(form)
         except (ValueError, TypeError, AttributeError) as e:
             raise DefinitionError(f"Form: {e}") from e
-    return config
+        _check_agent_fields(config, form)
+    return _with_reviews(config)
+
+
+def review_step(name: str) -> str:
+    return name + REVIEW
+
+
+def _with_reviews(config: dict) -> dict:
+    """Give each agent step the ordinary task on which people confirm its values."""
+    steps = dict(config["steps"])
+    for name, step in config["steps"].items():
+        if step["type"] != "agent":
+            continue
+        actions = {"accept": step["next"]}
+        if "on_reject" in step:
+            actions["reject"] = step["on_reject"]
+        task = {
+            "type": "task", "title": f"Check: {step.get('title') or name}", "roles": step["review"],
+            "actions": actions, "fields": list(agents.outputs(step)),
+        }
+        if "due" in step:
+            task["due"] = step["due"]
+        steps[review_step(name)] = task
+    return {**config, "steps": steps}
+
+
+def _check_agent_fields(config: dict, form: dict) -> None:
+    """An agent's values go into form fields, and never decide where data is sent."""
+    fields = (form.get("form") or {}).get("fields") or {}
+    written: set[str] = set()
+    for name, step in config["steps"].items():
+        if step["type"] != "agent":
+            continue
+        unknown = sorted((set(agents.outputs(step)) | set(step.get("input", []))) - set(fields))
+        if unknown:
+            raise DefinitionError(f"Step '{name}' names fields the form does not have: {unknown}")
+        written |= set(agents.outputs(step))
+    for name, step in config["steps"].items():
+        # Otherwise a document could tell the agent where to send the case.
+        sent_to = []
+        if step["type"] in ("email", "sms"):
+            sent_to = [str(step.get("to") or ""), "{%s}" % step.get("to_field", "")]
+        elif step["type"] == "http":
+            sent_to = [str(step.get("url") or "")]
+        used = sorted(f for f in written if any(re.search(r"\{%s\b" % f, v) for v in sent_to))
+        if used:
+            raise DefinitionError(f"Step '{name}' takes its address from a field an agent fills in: {used}")
 
 
 # --- Checking ---
@@ -73,7 +128,7 @@ def check(config: dict) -> None:
     _routes(start["next"], steps, "start", in_branch=False)
     branch_steps = _branch_steps(steps)
     for name, step in steps.items():
-        if name in (END, JOIN) or not isinstance(name, str) or "," in name:
+        if name in (END, JOIN) or not isinstance(name, str) or "," in name or name.endswith(REVIEW):
             raise DefinitionError(f"'{name}' cannot be used as a step name")
         _check_step(name, step, steps, name in branch_steps)
     _check_joins(start["next"], steps)
@@ -118,7 +173,7 @@ def _step_targets(step: dict) -> list[str]:
     found = []
     for routes in (step.get("actions") or {}).values():
         found += targets(routes)
-    for key in ("next", "routes", "on_error"):
+    for key in ("next", "routes", "on_error", "on_reject"):
         found += targets(step.get(key))
     table = step.get("table") or {}
     found += [row[-1] for row in table.get("rules", []) if isinstance(row, list) and row]
@@ -209,7 +264,7 @@ def _check_step(name: str, step, steps: dict, in_branch: bool) -> None:
     if missing or unknown:
         raise DefinitionError(f"Step '{name}': missing {sorted(missing)}, unknown {sorted(unknown)}")
     kind = step["type"]
-    for key in ("next", "on_error"):
+    for key in ("next", "on_error", "on_reject"):
         if key in step:
             _routes(step[key], steps, name, in_branch)
     if kind == "task":
@@ -228,6 +283,16 @@ def _check_step(name: str, step, steps: dict, in_branch: bool) -> None:
             raise DefinitionError(f"Step '{name}' needs different, existing branch steps")
         if step.get("join", "all") not in ("all", "any"):
             raise DefinitionError(f"Step '{name}' needs 'join' to be all or any")
+    elif kind == "agent":
+        _names(step["review"], f"Step '{name}' review")
+        if not step["review"]:
+            raise DefinitionError(f"Step '{name}' needs roles in 'review'")
+        if "due" in step:
+            _duration(step["due"], name)
+        try:
+            agents.check(name, step)
+        except ValueError as e:
+            raise DefinitionError(str(e)) from e
     elif kind == "timer":
         _duration(step["wait"], name)
     elif kind in ("set", "subworkflow"):
@@ -243,6 +308,8 @@ def _check_step(name: str, step, steps: dict, in_branch: bool) -> None:
 
 def _check_task(name: str, step: dict, steps: dict, in_branch: bool) -> None:
     _flag(step, f"Step '{name}'")
+    if not isinstance(step.get("allow_agents", False), bool):
+        raise DefinitionError(f"Step '{name}' needs 'allow_agents' to be true or false")
     for key in ("roles", "users", "escalate_to", "fields", "hidden"):
         _names(step.get(key), f"Step '{name}' {key}")
     if step.get("assign") not in (None, "starter"):

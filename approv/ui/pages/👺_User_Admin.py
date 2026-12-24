@@ -47,7 +47,7 @@ with tab_users:
                 "Username": u["username"],
                 "Email": u.get("email", ""),
                 "Roles": ", ".join(u.get("roles", [])),
-                "Sign-in": "Single sign-on" if u.get("auth_source") == "sso" else "Local",
+                "Sign-in": {"sso": "Single sign-on", "agent": "Agent"}.get(u.get("auth_source"), "Local"),
             })
         st.dataframe(pd.DataFrame(user_data), width="stretch")
 
@@ -60,6 +60,9 @@ with tab_users:
         password = st.text_input("Password", type="password")
         role_options = {r["role_name"]: r["role_id"] for r in roles}
         selected_roles = st.multiselect("Roles", list(role_options.keys()))
+        agent = st.checkbox(
+            "This is an agent account", help="For software such as the MCP server. It cannot approve "
+            "on a step unless the workflow allows agents there, and cannot be an administrator.")
 
         if st.form_submit_button("Create User", width="stretch"):
             if not username or not password:
@@ -73,6 +76,7 @@ with tab_users:
                         "phone": phone,
                         "password": password,
                         "role_ids": role_ids,
+                        "agent": agent,
                     })
                     st.success(f"User '{username}' created.")
                     st.rerun()

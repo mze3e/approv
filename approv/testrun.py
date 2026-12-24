@@ -53,7 +53,7 @@ def run(db, workflow_yaml: str, form_yaml: str, values: dict, user_id: int) -> t
                     case.complete_task(task, action, changes)
                     given = True
                     continue
-                marks = ", ".join(f"'{k}'" for k in (*SERVICES, "timer"))
+                marks = ", ".join(f"'{k}'" for k in (*SERVICES, "timer", "agent"))
                 job = tx.read_one(
                     f"SELECT * FROM jobs WHERE instance_id >= ? AND status = 'pending' AND kind IN ({marks}) "
                     "ORDER BY job_id LIMIT 1", (case_id,),
@@ -61,6 +61,10 @@ def run(db, workflow_yaml: str, form_yaml: str, values: dict, user_id: int) -> t
                 if not job:
                     break
                 tx.update("jobs", job["job_id"], {"status": "done"})
+                if job["kind"] == "agent":
+                    path.append(f"{job['step']}: agent (not asked), then a person checks")
+                    Case(tx, job["instance_id"]).agent_finished(job, {}, "Test run")
+                    continue
                 what = "wait passes" if job["kind"] == "timer" else f"{job['kind']} (not sent)"
                 path.append(f"{job['step']}: {what}")
                 Case(tx, job["instance_id"]).job_succeeded(job, {"response": {}}, "Test run")
