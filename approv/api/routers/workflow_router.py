@@ -171,7 +171,7 @@ def submit_action(
             changes = forms.clean(
                 form_config, step, definition.editable(step, values), case.data, req.action,
                 forms.editable_names(builder, step, principal.roles_for(instance["wf_def_id"])),
-                forms.options(tx.read, form_config),
+                forms.options(tx.read, form_config, instance["wf_def_id"]),
             )
             if rules_path.exists():
                 errors = ValidationService(config_path=rules_path).validate_form(
@@ -271,6 +271,14 @@ def list_attachments(
     ]
 
 
+def _check_room(read_one, instance_id: int):
+    held = read_one(
+        "SELECT COUNT(*) AS n FROM attachments WHERE instance_id = ? AND removed_at IS NULL", (instance_id,)
+    )["n"]
+    if held >= MAX_FILES:
+        raise HTTPException(status_code=409, detail=f"A case can hold at most {MAX_FILES} files")
+
+
 @router.post("/{instance_id}/attachments")
 def add_attachment(
     instance_id: int,
@@ -292,16 +300,14 @@ def add_attachment(
     name = "".join(c for c in name if c.isprintable()).strip()[:200] or "file"
     if not content:
         raise HTTPException(status_code=422, detail="The file is empty")
+    # Refused before anything is stored; checked again below, where it is certain.
+    _check_room(db.execute_read_one, instance_id)
     try:
         digest = files.save(db.path, content, db.store.remote)
     except Exception:
         raise HTTPException(status_code=503, detail="The file could not be stored; try again")
     with db.transaction() as tx:
-        held = tx.read_one(
-            "SELECT COUNT(*) AS n FROM attachments WHERE instance_id = ? AND removed_at IS NULL", (instance_id,)
-        )["n"]
-        if held >= MAX_FILES:
-            raise HTTPException(status_code=409, detail=f"A case can hold at most {MAX_FILES} files")
+        _check_room(tx.read_one, instance_id)
         attachment_id = tx.insert("attachments", {
             "instance_id": instance_id, "name": name, "size": len(content), "sha256": digest,
             "uploaded_by": current_user.user_id,

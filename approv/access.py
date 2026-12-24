@@ -30,16 +30,21 @@ def is_eligible(task: dict, wf_def_id: int, started_by: int, user) -> bool:
     return task["assignee_id"] == user.user_id
 
 
-def acting_as(task: dict, wf_def_id: int, started_by: int, user):
-    """``user`` for their own task, the person they stand in for, or None.
+def acting_as(read, task: dict, wf_def_id: int, started_by: int, user):
+    """``user`` for their own task, someone they stand in for, or None.
 
-    Standing in never lets someone approve their own request.
+    Standing in never lets someone approve their own request, whatever the step
+    allows the requester to do in their own right.
     """
     if can_do_task(task, wf_def_id, started_by, user):
-        return user
-    if started_by == user.user_id and not task["allow_self"]:
+        return None if already_approved(read, task, user.user_id) else user
+    if started_by == user.user_id:
         return None
-    return next((p for p in user.delegations if can_do_task(task, wf_def_id, started_by, p)), None)
+    for person in user.delegations:
+        if can_do_task(task, wf_def_id, started_by, person):
+            if not already_approved(read, task, user.user_id, person.user_id):
+                return person
+    return None
 
 
 def actionable_tasks(read, instance: dict, user) -> list[dict]:
@@ -53,8 +58,8 @@ def actionable_tasks(read, instance: dict, user) -> list[dict]:
     )
     found = []
     for task in tasks:
-        principal = acting_as(task, instance["wf_def_id"], instance["started_by"], user)
-        if principal and not already_approved(read, task, user.user_id, principal.user_id):
+        principal = acting_as(read, task, instance["wf_def_id"], instance["started_by"], user)
+        if principal:
             found.append({**task, "acting_for": principal})
     # Their own first, then those they cover.
     return sorted(found, key=lambda t: t["acting_for"] is not user)

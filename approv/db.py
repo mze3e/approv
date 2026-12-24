@@ -388,6 +388,10 @@ class Database:
     def backup(self, destination: str) -> int:
         """Copy the store to a folder or ``s3://`` URL; return the copy number."""
         endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
+        # A server recovered from storage may not have every file yet. Fetch them
+        # first, so a backup either holds them all or fails.
+        for row in self.execute_read("SELECT sha256 FROM attachments WHERE removed_at IS NULL"):
+            files.load(self.path, row["sha256"], self.store.remote)
         number = self.store.backup(destination, endpoint)
         files.copy_out(self.path, open_remote(destination, endpoint))
         return number

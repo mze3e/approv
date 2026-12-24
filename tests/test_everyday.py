@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import yaml
 
-from approv import designer, forms, services
-from approv.db import db_manager
+from approv import designer, expr, forms, services, worker
+from approv.db import db_manager, now
+from approv.worker import run_due
 from tests.test_engine import restart, run_jobs, world  # noqa: F401  (fixture)
 
 
@@ -314,3 +317,71 @@ def test_a_field_hidden_at_a_step_is_neither_asked_for_nor_accepted(world):  # n
     case = world.start("Hidden")
     assert [f["name"] for f in world.get("requester", f"/forms/{case}")["fields"]] == ["a"]
     assert "b" not in world.act("requester", case, "go", a="x", b="sneaked")["form_data"]
+
+
+def test_a_stand_in_never_approves_their_own_request_even_where_the_requester_may(world):  # noqa: F811
+    world.add("Own", {
+        "start": {"next": "check"},
+        "allow_self_approval": True,
+        "steps": {"check": {"type": "task", "roles": ["APPROVER"], "actions": {"approve": "stop"}}},
+    }, {"form": {"fields": {}, "actions": {"approve": {}}}})
+    case = world.start("Own")
+    cover(world, "manager", "requester")
+    world.act("requester", case, "approve", expect=403)
+
+
+def test_visibility_uses_new_totals_and_zero_is_an_answer():
+    form = {"form": {"fields": {
+        "lines": {"type": "table", "columns": {"cost": {"type": "number"}}, "totals": {"cost": "total"}},
+        "total": {"type": "number_input"},
+        "why": {"type": "text_input", "required": True, "show_if": "total > 100"},
+        "count": {"type": "number_input", "required": True},
+    }}}
+    editable = {"lines", "total", "why", "count"}
+    with pytest.raises(forms.FormError) as refused:
+        forms.clean(form, {}, {"lines": [{"cost": 200}], "count": 0}, {"total": 0}, "submit", editable, {})
+    assert set(refused.value.errors) == {"why"}
+    kept = forms.clean(form, {}, {"lines": [{"cost": 0}], "count": 0}, {}, "submit", editable, {})
+    assert kept["lines"] == [{"cost": 0.0}] and kept["total"] == 0
+
+
+def test_rows_being_typed_count_towards_what_is_shown():
+    columns = {"cost": {"type": "number"}}
+    edits = {"edited_rows": {0: {"cost": 5}}, "added_rows": [{"cost": 2}], "deleted_rows": [1]}
+    assert forms.edited_rows([{"cost": 1}, {"cost": 9}], edits, columns) == [{"cost": 5.0}, {"cost": 2.0}]
+
+
+def test_an_is_condition_keeps_its_step_when_there_is_no_answer():
+    model = {"name": "N", "fields": [
+        {"title": "Kind", "type": "text_input"}, {"title": "Extras", "type": "multiselect", "options": ["a"]},
+    ], "steps": [{"title": "Check", "roles": ["APPROVER"],
+                  "only_if": {"field": "kind", "op": "is", "value": "urgent"}}]}
+    route = yaml.safe_load(designer.build(model)[0])["steps"]["request"]["actions"]["submit"][0]
+    for answer in ({}, {"kind": ""}, {"kind": "urgent"}):
+        assert expr.evaluate(route["if"], answer)
+    assert not expr.evaluate(route["if"], {"kind": "other"})
+    model["steps"][0]["only_if"] = {"field": "extras", "op": "is", "value": "a"}
+    with pytest.raises(ValueError, match="several answers"):
+        designer.build(model)
+
+
+def test_one_bad_address_does_not_stop_the_others(world, monkeypatch):  # noqa: F811
+    sent, refuse = [], {"b@x.test"}
+
+    def send(to, subject, body):
+        if to[0] in refuse:
+            raise OSError("refused")
+        sent.append(to[0])
+
+    monkeypatch.setenv("SMTP_HOST", "mail.invalid")
+    monkeypatch.setattr(services, "send_mail", send)
+    monkeypatch.setattr(worker, "_addresses", lambda *a: ["a@x.test", "b@x.test", "c@x.test"])
+    world.add("Mail", {"start": {"next": "check"}, "steps": {
+        "check": {"type": "task", "roles": ["APPROVER"], "actions": {"approve": "stop"}}}},
+        {"form": {"fields": {}, "actions": {"approve": {}}}})
+    world.start("Mail")
+    run_due(db_manager)
+    assert sent == ["a@x.test", "c@x.test"]
+    refuse.clear()
+    run_due(db_manager, at=now() + timedelta(hours=1))
+    assert sent == ["a@x.test", "c@x.test", "b@x.test"]

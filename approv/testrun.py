@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import uuid
 
+import yaml
+
+from approv import definition, forms
 from approv.engine import SERVICES, Case, start_case
+from approv.form_spec import FormSpecBuilder
 
 LIMIT = 100
 
@@ -40,7 +44,8 @@ def run(db, workflow_yaml: str, form_yaml: str, values: dict, user_id: int) -> t
                     action = _way_forward(step["actions"])
                     who = ", ".join(step.get("roles") or step.get("users") or ["the requester"])
                     path.append(f"{step.get('title') or task['step']}: {who} chooses {action}")
-                    case.complete_task(task, action, {} if given else values)
+                    changes = {} if given else _submitted(tx, case, step, form_yaml, values, action, user_id)
+                    case.complete_task(task, action, changes)
                     given = True
                     continue
                 marks = ", ".join(f"'{k}'" for k in (*SERVICES, "timer"))
@@ -59,6 +64,21 @@ def run(db, workflow_yaml: str, form_yaml: str, values: dict, user_id: int) -> t
             raise _Discard
     except _Discard:
         return path, outcome
+
+
+def _submitted(tx, case, step, form_yaml, values, action, user_id) -> dict:
+    """The answers as a real submission would keep them: checked, with totals added up."""
+    form = yaml.safe_load(form_yaml)
+    builder = FormSpecBuilder(form)
+    roles = [r["role_name"] for r in tx.read(
+        """SELECT r.role_name FROM user_roles ur JOIN roles r ON r.role_id = ur.role_id
+           WHERE ur.user_id = ?""", (user_id,),
+    )]
+    return forms.clean(
+        form, step, definition.editable(step, builder.editable_values(values, roles)), case.data, action,
+        forms.editable_names(builder, step, roles),
+        forms.options(tx.read, form, case.row["wf_def_id"]),
+    )
 
 
 def _way_forward(actions: dict) -> str:

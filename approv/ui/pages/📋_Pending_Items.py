@@ -1,6 +1,6 @@
 """Pending workflow items for the logged-in user."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import streamlit as st
 
@@ -24,12 +24,12 @@ except Exception as e:
     st.error(f"Failed to load pending tasks: {e}")
     st.stop()
 
+everyone, delegations = {}, []
 try:
     everyone = {p["username"]: p["user_id"] for p in client.get_people()}
     delegations = client.get_delegations()
 except Exception as e:
     st.error(f"Failed to load people: {e}")
-    everyone, delegations = {}, []
 me = st.session_state.user["user_id"]
 admin = "ADMIN" in st.session_state.user.get("roles", [])
 
@@ -66,7 +66,7 @@ for task in tasks:
         if admin or task.get("claimed_by") == me:
             with st.expander("Give to someone else"):
                 name = st.selectbox("Person", list(everyone), key=f"to_{task['task_id']}")
-                if st.button("Reassign", key=f"give_{task['task_id']}"):
+                if st.button("Reassign", key=f"give_{task['task_id']}", disabled=not everyone):
                     do(client.reassign_task, task["task_id"], everyone[name])
 
 st.divider()
@@ -75,7 +75,7 @@ st.caption("Someone else can act on your tasks while you are away. They never ap
 for item in delegations:
     col1, col2 = st.columns([6, 1])
     col1.write(f"{item['delegate_name']} stands in for {item['username']}, "
-               f"{item['starts_at'][:10]} to {item['ends_at'][:10]}")
+               f"{item['starts_at'][:10]} to {(datetime.fromisoformat(item['ends_at']) - timedelta(seconds=1)).date()}")
     if (item["user_id"] == me or admin) and col2.button("Remove", key=f"end_{item['delegation_id']}"):
         do(client.end_delegation, item["delegation_id"])
 with st.form("delegate"):
@@ -86,5 +86,5 @@ with st.form("delegate"):
     last = col2.date_input("Until (inclusive)", value=date.today() + timedelta(days=7))
     if st.form_submit_button("Save") and name:
         do(client.add_delegation, {
-            "delegate_id": everyone[name], "starts_at": f"{first}T00:00:00", "ends_at": f"{last}T23:59:59",
+            "delegate_id": everyone[name], "starts_at": f"{first}T00:00:00", "ends_at": f"{last + timedelta(days=1)}T00:00:00",
         })

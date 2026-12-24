@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import signal
@@ -56,7 +57,7 @@ def start(host, port, api_host, api_port, data):
         sys.executable, "-m", "streamlit", "run", str(UI),
         "--server.address", host, "--server.port", str(port),
         "--server.headless", "true", "--browser.gatherUsageStats", "false",
-        "--server.maxUploadSize", str(max(1, int(float(os.environ.get("APPROV_MAX_UPLOAD_MB", "10"))))),
+        "--server.maxUploadSize", str(max(1, math.ceil(float(os.environ.get("APPROV_MAX_UPLOAD_MB", "10"))))),
     ]
     if oidc.enabled():
         ui += ["--secrets.files", str(_write_sso_secrets(public_url))]
@@ -229,6 +230,12 @@ def restore(source, copy, remote, data):
             if target is None:
                 # FlashDuck would otherwise keep writing to the backup it came from.
                 (path / "flashduck.json").write_text(json.dumps({"remote": None, "endpoint_url": endpoint}))
+            damaged = files.missing(path)
+            if damaged:
+                raise OSError(
+                    f"The data is restored into {path}, but these attached files are missing or "
+                    f"damaged in the backup: {', '.join(damaged)}"
+                )
             return path
 
         if not source.lower().endswith(".zip"):

@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import Delegation, DelegationRequest, Person, ReassignRequest, TaskItem
 from approv.access import ADMIN_ROLE, acting_as, already_approved, is_eligible
+from approv.engine import Case
 from approv.db import Database, now
 from approv.models import UserContext
 
@@ -37,8 +38,8 @@ def get_pending_tasks(
     )
     found = []
     for row in rows:
-        principal = acting_as(row, row["wf_def_id"], row["starter_id"], current_user)
-        if not principal or already_approved(db.execute_read, row, current_user.user_id, principal.user_id):
+        principal = acting_as(db.execute_read, row, row["wf_def_id"], row["starter_id"], current_user)
+        if not principal:
             continue
         found.append(TaskItem(**row, **{
             "acting_for": None if principal is current_user else principal.username,
@@ -52,6 +53,16 @@ def _open_task(tx, task_id: int) -> tuple[dict, dict]:
     if not task or task["status"] != "open":
         raise HTTPException(status_code=404, detail="That task is no longer open")
     return task, tx.get("workflow_instances", task["instance_id"])
+
+
+def _queue_notice(tx, task: dict):
+    """E-mail whoever can now act on ``task``."""
+    if os.environ.get("SMTP_HOST"):
+        tx.insert("jobs", {
+            "instance_id": task["instance_id"], "token_id": task["token_id"], "task_id": task["task_id"],
+            "kind": "notify", "step": task["step"], "run_at": now(), "status": "pending", "attempts": 0,
+            "max_attempts": 4, "payload_json": "{}", "last_error": "",
+        })
 
 
 def _record(tx, task: dict, user: UserContext, action: str, description: str = ""):
@@ -87,6 +98,7 @@ def release(task_id: int, current_user: UserContext = Depends(get_current_user),
             raise HTTPException(status_code=409, detail="This task is not claimed")
         tx.update("tasks", task_id, {"claimed_by": None})
         _record(tx, task, current_user, "Released")
+        _queue_notice(tx, task)
     return {"message": "Released"}
 
 
@@ -109,7 +121,9 @@ def reassign(
             raise HTTPException(status_code=403, detail="Claim the task first, or ask an administrator")
         if not target:
             raise HTTPException(status_code=422, detail="No such active user")
-        if task["roles_json"] != "[]" and case["started_by"] == target.user_id and not task["allow_self"]:
+        # Asked of the step, not the task: a task given to one person no longer lists roles.
+        step = Case(tx, task["instance_id"]).config["steps"][task["step"]]
+        if step.get("roles") and case["started_by"] == target.user_id and not task["allow_self"]:
             raise HTTPException(status_code=409, detail="People cannot approve their own request")
         if already_approved(tx.read, task, target.user_id):
             raise HTTPException(status_code=409, detail="That person has already acted on this step")
@@ -120,12 +134,7 @@ def reassign(
         else:
             raise HTTPException(status_code=409, detail="That person does not hold the role for this task")
         _record(tx, task, current_user, "Reassigned", f"To {target.username}")
-        if os.environ.get("SMTP_HOST"):
-            tx.insert("jobs", {
-                "instance_id": task["instance_id"], "token_id": task["token_id"], "task_id": task_id,
-                "kind": "notify", "step": task["step"], "run_at": now(), "status": "pending", "attempts": 0,
-                "max_attempts": 4, "payload_json": "{}", "last_error": "",
-            })
+        _queue_notice(tx, task)
     return {"message": f"Given to {target.username}"}
 
 

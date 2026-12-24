@@ -76,8 +76,8 @@ def visible(fields: dict, data: dict) -> set[str]:
     return shown
 
 
-def options(read, form: dict) -> dict[str, list[str]]:
-    """The choices of fields that look them up. ``read`` runs a query."""
+def options(read, form: dict, wf_def_id: int) -> dict[str, list[str]]:
+    """The choices of fields that look them up, for one workflow. ``read`` runs a query."""
     found = {}
     for name, field in fields_of(form).items():
         source = field.get("options_from")
@@ -89,9 +89,13 @@ def options(read, form: dict) -> dict[str, list[str]]:
         elif kind == "role":
             rows = read(
                 """SELECT DISTINCT u.username AS v FROM users u
-                   JOIN user_roles ur ON ur.user_id = u.user_id JOIN roles r ON r.role_id = ur.role_id
-                   WHERE u.is_active = 1 AND r.role_name = ? ORDER BY u.username""",
-                (argument,),
+                   JOIN (SELECT user_id, role_id, 0 AS wf_def_id FROM user_roles
+                         UNION ALL SELECT user_id, role_id, wf_def_id FROM scoped_roles) g
+                     ON g.user_id = u.user_id
+                   JOIN roles r ON r.role_id = g.role_id
+                   WHERE u.is_active = 1 AND r.role_name = ? AND g.wf_def_id IN (0, ?)
+                   ORDER BY u.username""",
+                (argument, wf_def_id),
             )
         else:
             saved = read("SELECT items_json FROM lookup_lists WHERE name = ?", (argument,))
@@ -127,23 +131,52 @@ def clean(form: dict, step: dict, changes: dict, data: dict, action: str,
             chosen = value if isinstance(value, list) else [value]
             if allowed is not None and value != data.get(name) and any(c not in allowed for c in chosen):
                 errors[name] = "Choose one of the offered values"
-    shown = visible(fields, {**data, **changes})
-    for name in editable - shown:
-        if changes.get(name) is not None or data.get(name) not in (None, "", []):
-            changes[name] = None
-    for name in editable - set(errors):
-        for column, target in (fields.get(name, {}).get("totals") or {}).items():
-            rows = changes.get(name, data.get(name)) or []
-            changes[target] = sum(row.get(column) or 0 for row in rows) if rows else None
+
+    def add_up():
+        for name in editable - set(errors):
+            for column, target in (fields.get(name, {}).get("totals") or {}).items():
+                rows = changes.get(name, data.get(name)) or []
+                changes[target] = sum(row.get(column) or 0 for row in rows) if rows else None
+
+    # Totals first, as what is shown may depend on them. Clearing a hidden table
+    # changes its totals, so go round until nothing more is cleared.
+    add_up()
+    cleared: set[str] = set()
+    for _ in range(len(fields) + 1):
+        shown = visible(fields, {**data, **changes})
+        hide = {
+            name for name in editable - shown - cleared
+            if changes.get(name) is not None or data.get(name) not in (None, "", [])
+        }
+        if not hide:
+            break
+        cleared |= hide
+        changes.update(dict.fromkeys(hide))
+        add_up()
     if action not in NO_ANSWERS_NEEDED:
         merged = {**data, **changes}
         for name in editable & shown:
             field = fields[name]
-            if field.get("required") and merged.get(name) in (None, "", [], False):
+            value = merged.get(name)
+            # Zero is an answer; an unticked box is not.
+            if field.get("required") and (value is None or value is False or value in ("", [])):
                 errors.setdefault(name, "This needs an answer")
     if errors:
         raise FormError(errors)
     return changes
+
+
+def edited_rows(saved: list, edits, columns: dict) -> list[dict]:
+    """The rows a table editor now holds, from its saved rows and its record of edits."""
+    if not isinstance(edits, dict):
+        return saved
+    changed = {int(i): row for i, row in (edits.get("edited_rows") or {}).items()}
+    deleted = {int(i) for i in edits.get("deleted_rows") or []}
+    rows = [{**row, **changed.get(i, {})} for i, row in enumerate(saved) if i not in deleted]
+    try:
+        return _rows(rows + list(edits.get("added_rows") or []), columns)
+    except ValueError:
+        return saved
 
 
 def _rows(value, columns: dict) -> list[dict]:
@@ -174,6 +207,6 @@ def _rows(value, columns: dict) -> list[dict]:
             else:
                 cell = "" if cell is None else str(cell)[:1000]
             tidy[name] = cell
-        if any(v not in (None, "", False) for v in tidy.values()):
+        if any(v is not None and v is not False and v != "" for v in tidy.values()):  # 0 counts
             rows.append(tidy)
     return rows

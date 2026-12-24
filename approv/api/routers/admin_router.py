@@ -573,7 +573,10 @@ def backup_now(
     destination = os.environ.get("APPROV_BACKUP")
     if not destination:
         raise HTTPException(status_code=400, detail="APPROV_BACKUP is not set")
-    number = db.backup(destination)
+    try:
+        number = db.backup(destination)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
     return {"message": f"Backup {number} written to {destination}", "copy": number}
 
 
@@ -582,8 +585,12 @@ def export_database(
     current_user: UserContext = Depends(require_admin),
     db: Database = Depends(get_db),
 ):
+    try:
+        content = db.export_zip()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Export failed: {e}")
     return Response(
-        content=db.export_zip(),
+        content=content,
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=approv-backup.zip"},
     )

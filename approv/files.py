@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 from pathlib import Path
+
+from flashduck import Store
 
 FOLDER = "attachments"
 
@@ -51,8 +54,29 @@ def copy_in(data_path: Path, origin) -> None:
             _write(data_path / FOLDER / name, content)
 
 
+def missing(data_path: Path) -> list[str]:
+    """Names of attached files that the restored store lists but does not hold intact."""
+    with Store.open(data_path, read_only=True) as store:
+        if not store.query("SELECT 1 FROM information_schema.tables WHERE table_name = 'attachments'"):
+            return []  # a backup from before there were attachments
+        rows = store.query("SELECT name, sha256 FROM attachments WHERE removed_at IS NULL")
+    bad = []
+    for row in rows:
+        try:
+            load(data_path, row["sha256"])
+        except OSError:
+            bad.append(row["name"])
+    return sorted(bad)
+
+
 def _write(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_bytes(content)
-    os.replace(temp, path)
+    # A name of its own, so two writers of one file do not take each other's.
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as f:
+            f.write(content)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)

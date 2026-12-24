@@ -141,13 +141,21 @@ def _tell_people(db: Database, job: dict) -> None:
         reminder = "Reminder: " if job["kind"] == "remind" else ""
         subject = f"{reminder}{case['name']} #{number} is waiting for you"
         body = f"Step '{job['step']}' of {case['name']} #{number} needs you.\n\n{link(number, job['task_id'])}"
-    if addresses:
+    sent = set(json.loads(job["payload_json"] or "{}").get("sent", []))
+    failed = None
+    for address in addresses:  # one message each, so nobody sees the others
+        if address in sent:
+            continue
         try:
-            for address in addresses:  # one message each, so nobody sees the others
-                services.send_mail([address], subject, body)
+            services.send_mail([address], subject, body)
+            sent.add(address)
         except Exception as e:
-            _fail(db, job["job_id"], f"Email failed ({type(e).__name__})")
-            return
+            failed = type(e).__name__  # the others still get theirs
+    if failed:
+        with db.transaction() as tx:
+            tx.update("jobs", job["job_id"], {"payload_json": json.dumps({"sent": sorted(sent)})})
+        _fail(db, job["job_id"], f"Email failed ({failed})")
+        return
     with db.transaction() as tx:
         if tx.get("jobs", job["job_id"])["status"] != "running":
             return
@@ -181,13 +189,24 @@ def _addresses(db: Database, task: dict, started_by: int) -> list[str]:
             )}
             if not task["allow_self"] and started_by != task["assignee_id"]:
                 people.discard(started_by)
+    # Each approval of a step comes from a different person.
+    done = set()
+    for row in db.execute_read(
+        "SELECT completed_by, on_behalf_of FROM tasks WHERE instance_id = ? AND activation = ? AND status = 'done'",
+        (task["instance_id"], task["activation"]),
+    ):
+        done |= {row["completed_by"], row["on_behalf_of"]}
+    people -= done
     if people:
         ids = ", ".join(str(int(i)) for i in people)
         cover = db.execute_read(
-            f"SELECT delegate_id FROM delegations WHERE user_id IN ({ids}) AND starts_at <= ? AND ends_at > ?",
+            f"""SELECT d.delegate_id FROM delegations d
+                JOIN users u ON u.user_id = d.user_id AND u.is_active = 1
+                WHERE d.user_id IN ({ids}) AND d.starts_at <= ? AND d.ends_at > ?""",
             (now(), now()),
         )
-        people |= {r["delegate_id"] for r in cover if task["allow_self"] or r["delegate_id"] != started_by}
+        # Standing in never reaches the requester.
+        people |= {r["delegate_id"] for r in cover} - done - {started_by}
     return _emails(db, people)
 
 

@@ -52,7 +52,7 @@ def get_form_spec(
         validation_service = ValidationService(config_path=validation_path)
 
     builder = FormSpecBuilder(form_config, validation_service)
-    looked_up = forms.options(db.execute_read, form_config)
+    looked_up = forms.options(db.execute_read, form_config, instance["wf_def_id"])
     spec = builder.build_spec(
         form_data=form_data,
         user_roles=current_user.roles_for(instance["wf_def_id"]),
@@ -83,7 +83,7 @@ def get_form_spec(
     if principal is not current_user:
         spec.acting_for = principal.username
         roles = principal.roles_for(instance["wf_def_id"])
-        allowed = forms.editable_names(builder, step, roles)
+        allowed = forms.editable_names(builder, step, roles) - forms.computed(forms.fields_of(form_config))
         for field in spec.fields:
             field.disabled = field.name not in allowed
     # Hidden at this step: left off the page. This is layout, not secrecy.

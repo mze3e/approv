@@ -41,6 +41,8 @@ def _expression(condition: dict, fields: dict) -> tuple[str, str]:
         raise ValueError(f"Choose how '{fields[name]['title']}' is compared")
     value = condition.get("value")
     kind = fields[name]["type"]
+    if kind in ("table", "multiselect"):
+        raise ValueError(f"'{fields[name]['title']}' holds several answers, so a condition cannot compare it")
     if kind == "number_input":
         try:
             value = float(value)
@@ -135,7 +137,11 @@ def build(model: dict) -> tuple[str, str]:
                 break
             field, value = _expression(condition, fields)
             # "not (opposite)" keeps the step when an ordering comparison has no value.
-            routes.append({"if": f"not ({field} {OPERATORS[condition['op']][1]} {value!r})", "to": name})
+            opposite = OPERATORS[condition["op"]][1]
+            keep = f"not ({field} {opposite} {value!r})"
+            if opposite == "!=":  # no answer differs from everything, so say it outright
+                keep = f"{field} == None or {field} == '' or {keep}"
+            routes.append({"if": keep, "to": name})
         else:
             routes.append({"to": "approved"})
         return routes[0]["to"] if "if" not in routes[0] else routes

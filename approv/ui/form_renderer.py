@@ -30,8 +30,15 @@ def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
     # What is shown follows what has been typed so far.
     data = dict(form_spec.get("data") or {})
     for field in fields:
-        if prefix + field["name"] in st.session_state and field.get("type") != "table":
-            value = st.session_state[prefix + field["name"]]
+        if prefix + field["name"] not in st.session_state:
+            continue
+        value = st.session_state[prefix + field["name"]]
+        if field.get("type") == "table":
+            rows = forms.edited_rows(field.get("value") or [], value, field.get("columns") or {})
+            data[field["name"]] = rows
+            for column, target in (field.get("totals") or {}).items():
+                data[target] = sum(row.get(column) or 0 for row in rows) if rows else None
+        else:
             data[field["name"]] = value.isoformat() if isinstance(value, (date, time)) else value
     try:
         shown = forms.visible(
@@ -130,16 +137,12 @@ def _render_field(field: dict, prefix: str):
         return st.toggle(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "radio":
-        idx = 0
-        if options and value in options:
-            idx = options.index(value)
+        # A field with a configured default arrives with it; otherwise nothing is picked.
+        idx = options.index(value) if options and value in options else None
         return _plain(st.radio(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "selectbox":
-        # With nothing chosen yet, a looked-up list starts empty.
-        idx = None if value in (None, "") and field.get("required") else 0
-        if options and value in options:
-            idx = options.index(value)
+        idx = options.index(value) if options and value in options else None
         return _plain(st.selectbox(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "multiselect":
@@ -155,7 +158,10 @@ def _render_field(field: dict, prefix: str):
 
     elif field_type == "select_slider":
         opts = options or []
-        return _plain(st.select_slider(title, options=opts, key=prefix + name, disabled=disabled, help=help_text))
+        if value not in opts:  # a slider cannot start empty
+            return _plain(st.selectbox(
+                title, options=opts, index=None, key=prefix + name, disabled=disabled, help=help_text))
+        return _plain(st.select_slider(title, value=value, options=opts, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "text_input":
         return _plain(st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text))

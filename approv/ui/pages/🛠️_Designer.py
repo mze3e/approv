@@ -251,7 +251,35 @@ with st.expander("Test run"):
             values[field["name"]] = st.number_input(field["title"], value=None, key=key)
         elif kind == "checkbox":
             values[field["name"]] = st.checkbox(field["title"], key=key)
-        elif kind != "table":
+        elif kind == "table":
+            columns = [c.strip() for c in field["columns"]]
+            st.write(field["title"])
+            config = {}
+            for column, spec in field["columns"].items():
+                make = {"number": st.column_config.NumberColumn, "checkbox": st.column_config.CheckboxColumn}
+                config[column] = make.get((spec or {}).get("type"), st.column_config.TextColumn)(
+                    (spec or {}).get("title") or column)
+            types = {"number": "float64", "checkbox": "bool"}
+            empty = pd.DataFrame({
+                column: pd.Series(dtype=types.get((field["columns"][column] or {}).get("type"), "object"))
+                for column in columns
+            })
+            rows = st.data_editor(empty, key=key, column_config=config, hide_index=True, num_rows="dynamic")
+            values[field["name"]] = [
+                {k: v for k, v in row.items() if pd.api.types.is_scalar(v) and not pd.isna(v)}
+                for row in rows.to_dict("records")
+            ]
+        elif kind == "multiselect" and field.get("options"):
+            values[field["name"]] = st.multiselect(field["title"], field["options"], key=key)
+        elif kind == "multiselect":
+            typed = st.text_input(f"{field['title']} (comma separated)", key=key)
+            values[field["name"]] = [v.strip() for v in typed.split(",") if v.strip()]
+        elif kind == "selectbox" and field.get("options"):
+            values[field["name"]] = st.selectbox(field["title"], field["options"], index=None, key=key)
+        elif kind == "date_input":
+            picked = st.date_input(field["title"], value=None, key=key)
+            values[field["name"]] = picked.isoformat() if picked else None
+        else:
             values[field["name"]] = st.text_input(field["title"], key=key)
     if st.button("Run the test"):
         result = client.test_definition(workflow_yaml, form_yaml, values)
