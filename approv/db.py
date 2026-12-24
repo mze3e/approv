@@ -241,6 +241,7 @@ def adopt_cases(tx: Tx) -> None:
             if not config or config["type"] != "task":
                 raise ValueError(f"Step '{step}' is not waiting for a user")
             moved._create_tasks("1", step, config)
+            moved.save()
         except ValueError as e:
             logger.error("Case %s needs attention: %s", case["instance_id"], e)
             tx.update("workflow_instances", case["instance_id"], {"status": "failed"})

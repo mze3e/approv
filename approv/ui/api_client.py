@@ -108,8 +108,9 @@ class ApprovClient:
 
     # --- Forms ---
 
-    def get_form_spec(self, instance_id: int) -> dict:
-        return self._get(f"/forms/{instance_id}")
+    def get_form_spec(self, instance_id: int, task_id: int | None = None) -> dict:
+        params = {"task_id": task_id} if task_id is not None else None
+        return self._get(f"/forms/{instance_id}", params=params)
 
     # --- Tasks ---
 

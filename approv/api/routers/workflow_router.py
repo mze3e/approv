@@ -12,7 +12,7 @@ from approv.access import ADMIN_ROLE, actionable_tasks, can_view
 from approv.api.dependencies import get_current_user, get_db
 from approv.api.schemas import ActionRequest, WorkflowCreateRequest, WorkflowInstanceResponse
 from approv.db import Database
-from approv.engine import Case, start_case
+from approv.engine import Case, current_version, start_case
 from approv.expr import ExprError
 from approv.form_spec import FormSpecBuilder
 from approv.models import UserContext
@@ -84,11 +84,14 @@ def start_workflow(
         raise HTTPException(status_code=404, detail="Workflow definition not found")
     roles = current_user.roles_for(req.wf_def_id)
     try:
-        allowed = definition.load(wf_def["workflow_yaml"], wf_def["form_yaml"])["start"].get("roles") or []
-        if allowed and not set(allowed) & set(roles):
-            raise HTTPException(status_code=403, detail="Your role cannot start this workflow")
-        role = next((r for r in roles if r in allowed), roles[0] if roles else "")
+        # Checked and started in one transaction, so both see the same version.
         with db.transaction() as tx:
+            version = current_version(tx, req.wf_def_id)
+            config = definition.load(version["workflow_yaml"], version["form_yaml"])
+            allowed = config["start"].get("roles") or []
+            if allowed and not set(allowed) & set(roles):
+                raise HTTPException(status_code=403, detail="Your role cannot start this workflow")
+            role = next((r for r in roles if r in allowed), roles[0] if roles else "")
             instance_id = start_case(tx, req.wf_def_id, current_user.user_id, role)
     except (definition.DefinitionError, ExprError, ValueError) as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -124,13 +127,7 @@ def submit_action(
     builder = FormSpecBuilder(form_config)
     roles = current_user.roles_for(instance["wf_def_id"])
     values = builder.editable_values(req.field_values, roles)
-
     rules_path = settings.validation_rules_path()
-    if rules_path.exists():
-        validation_service = ValidationService(config_path=rules_path)
-        errors = validation_service.validate_form(values, builder.get_field_validation_rules())
-        if errors:
-            raise HTTPException(status_code=422, detail={"validation_errors": errors})
 
     # The task is looked up and completed in one transaction, so two people
     # cannot both complete it.
@@ -145,8 +142,15 @@ def submit_action(
             allowed = json.loads(task["roles_json"])
             role = next((r for r in roles if r in allowed), roles[0] if roles else "")
             case = Case(tx, instance_id, current_user.user_id, role)
-            step = case.config["steps"][task["step"]]
-            case.complete_task(task, req.action, definition.editable(step, values))
+            # Only what this step lets the person change is checked and kept.
+            changes = definition.editable(case.config["steps"][task["step"]], values)
+            if rules_path.exists():
+                errors = ValidationService(config_path=rules_path).validate_form(
+                    changes, builder.get_field_validation_rules()
+                )
+                if errors:
+                    raise HTTPException(status_code=422, detail={"validation_errors": errors})
+            case.complete_task(task, req.action, changes)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     return _response(db, instance_id)

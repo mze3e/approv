@@ -68,7 +68,8 @@ def start_case(tx, wf_def_id: int, user_id: int, role: str = "", data: dict | No
     case.record("start", "Workflow Initiated")
     case.record("start", "Started")
     token = case.new_token(None)
-    case.move(token, config["start"]["next"], "start")
+    target, _ = definitions.route(config["start"]["next"], case.data)
+    case.move(token, target, "start")
     case.save()
     return instance_id
 
@@ -145,7 +146,8 @@ class Case:
         for task in self._open_tasks(token):
             self._close_task(task, "cancelled")
         for job in self.tx.read(
-            "SELECT job_id FROM jobs WHERE instance_id = ? AND token_id = ? AND status IN ('pending', 'failed')",
+            "SELECT job_id FROM jobs WHERE instance_id = ? AND token_id = ? "
+            "AND status IN ('pending', 'running', 'failed')",
             (self.instance_id, token),
         ):
             self.tx.update("jobs", job["job_id"], {"status": "cancelled"})
@@ -162,7 +164,8 @@ class Case:
             "completed_by": self.user_id if status == "done" else None,
         })
         for job in self.tx.read(
-            "SELECT job_id FROM jobs WHERE task_id = ? AND status IN ('pending', 'failed')", (task["task_id"],)
+            "SELECT job_id FROM jobs WHERE task_id = ? AND status IN ('pending', 'running', 'failed')",
+            (task["task_id"],),
         ):
             self.tx.update("jobs", job["job_id"], {"status": "cancelled"})
 
@@ -326,7 +329,7 @@ class Case:
         if target == name:
             return self.save()  # nothing to do yet: the task stays
         remaining = [t for t in self._open_tasks(token) if t["task_id"] != task["task_id"]]
-        waits_for_all = step.get("require") == "all" and action == next(iter(actions))
+        waits_for_all = step.get("require") == "all" and action not in definitions.ENDS_AT_ONCE
         self._close_task(task, "done", action)
         if waits_for_all and remaining:
             return self.save()

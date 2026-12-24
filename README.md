@@ -182,8 +182,11 @@ steps:
 - `stop` ends the case. A branch that reaches an end stops the other branches.
 - Conditions use case fields with `and`, `or`, `not`, comparisons, `in`,
   arithmetic, `len`, `lower`, `number`, `today`, `days_between` and
-  `field('name with spaces')`. A comparison with an empty value is false, so make
-  "false" lead to the more careful path.
+  `field('name with spaces')`. An ordering comparison (`<`, `<=`, `>`, `>=`) with
+  an empty value is false, so make "false" lead to the more careful path. `==`,
+  `!=` and `in` treat an empty value like any other.
+- With `require: all`, `reject` and `send_back` end the step at once. The step
+  has one other action, which moves on when everyone has chosen it.
 - Times are `30m`, `4h`, `2d`, or working time `4wh`, `2wd`, following the
   workflow's `calendar` (`timezone`, `workdays`, `start`, `end`, `holidays`;
   Monday to Friday 09:00-17:00 UTC unless set).

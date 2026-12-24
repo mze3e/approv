@@ -94,7 +94,7 @@ def _render_field(field: dict, prefix: str):
         st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "number_input":
-        val = float(value) if value is not None else 0.0
+        val = float(value) if value not in (None, "") else None
         st.number_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "text_area":

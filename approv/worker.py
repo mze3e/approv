@@ -61,7 +61,7 @@ def _run(db: Database, job_id: int) -> None:
         with db.transaction() as tx:
             if tx.get("jobs", job_id)["status"] != "running":
                 return
-            tx.update("jobs", job_id, {"status": "done"})
+            tx.update("jobs", job_id, {"status": "done", "last_error": ""})
             if job["kind"] == "timer":
                 Case(tx, job["instance_id"]).job_succeeded(job)
             else:
@@ -94,6 +94,15 @@ def _run(db: Database, job_id: int) -> None:
 
 
 def _fail(db: Database, job_id: int, error: str) -> None:
+    try:
+        _record_failure(db, job_id, error, follow_on_error=True)
+    except Exception:
+        # The on_error path could not be taken; keep the job for an administrator.
+        logger.exception("Job %s: its on_error path failed", job_id)
+        _record_failure(db, job_id, f"{error}; its on_error path failed too", follow_on_error=False)
+
+
+def _record_failure(db: Database, job_id: int, error: str, follow_on_error: bool) -> None:
     with db.transaction() as tx:
         job = tx.get("jobs", job_id)
         if job["status"] != "running":
@@ -103,7 +112,7 @@ def _fail(db: Database, job_id: int, error: str) -> None:
             tx.update("jobs", job_id, {"status": "pending", "run_at": now() + delay, "last_error": error})
             return
         tx.update("jobs", job_id, {"status": "failed", "last_error": error})
-        if job["kind"] in ("email", "sms", "http") and Case(tx, job["instance_id"]).job_gave_up(job, error):
+        if follow_on_error and job["kind"] in ("email", "sms", "http") and Case(tx, job["instance_id"]).job_gave_up(job, error):
             tx.update("jobs", job_id, {"status": "skipped"})
 
 
@@ -123,7 +132,7 @@ def _remind(db: Database, job: dict) -> None:
     with db.transaction() as tx:
         if tx.get("jobs", job["job_id"])["status"] != "running":
             return
-        tx.update("jobs", job["job_id"], {"status": "done"})
+        tx.update("jobs", job["job_id"], {"status": "done", "last_error": ""})
         if task and task["status"] == "open":
             Case(tx, job["instance_id"]).record(task["step"], "Reminder", system=True)
 

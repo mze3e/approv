@@ -13,6 +13,8 @@ from approv.worktime import Calendar, parse_duration
 
 FORMAT = 2
 END, JOIN = "stop", "join"
+# With require: all, these end the step as soon as one person chooses them.
+ENDS_AT_ONCE = ("reject", "send_back")
 # type -> (required settings, optional settings)
 TYPES = {
     "task": ({"actions"}, {"title", "roles", "users", "assign", "require", "due", "remind_after",
@@ -69,6 +71,7 @@ def check(config: dict) -> None:
         if name in (END, JOIN) or not isinstance(name, str) or "," in name:
             raise DefinitionError(f"'{name}' cannot be used as a step name")
         _check_step(name, step, steps, name in branch_steps)
+    _check_joins(start["next"], steps)
 
 
 def route(routes, data: dict) -> tuple[str, str | None]:
@@ -131,6 +134,24 @@ def _branch_steps(steps: dict) -> set[str]:
             if isinstance(step, dict):
                 pending += _step_targets(step)
     return seen
+
+
+def _check_joins(first, steps: dict) -> None:
+    """Refuse a path that reaches 'join' without having gone through a parallel step."""
+    pending = [(target, False) for target in targets(first)]
+    seen: set[tuple[str, bool]] = set()
+    while pending:
+        name, inside = pending.pop()
+        if (name, inside) in seen or name not in steps:
+            continue
+        seen.add((name, inside))
+        step = steps[name]
+        following = _step_targets(step)
+        if JOIN in following and not inside:
+            raise DefinitionError(f"Step '{name}' can reach 'join' outside a parallel branch")
+        pending += [(target, inside) for target in following]
+        if step["type"] == "parallel":
+            pending += [(branch, True) for branch in step["branches"]]
 
 
 def _flag(settings: dict, where: str) -> None:
@@ -234,6 +255,10 @@ def _check_task(name: str, step: dict, steps: dict, in_branch: bool) -> None:
         raise DefinitionError(f"Step '{name}' needs 'actions' as a mapping, without 'save'")
     for routes in actions.values():
         _routes(routes, steps, name, in_branch)
+    if step.get("require") == "all" and len(set(actions) - set(ENDS_AT_ONCE)) != 1:
+        raise DefinitionError(
+            f"Step '{name}' with 'require: all' needs one approving action besides {' and '.join(ENDS_AT_ONCE)}"
+        )
 
 
 def _check_table(name: str, table, steps: dict, in_branch: bool) -> None:
@@ -290,12 +315,12 @@ def convert(old: dict, form: dict) -> dict:
     start = {"roles": list(first.get("role") or []), "next": "start"}
     try:
         for name, step in steps.items():
-            if step["class"] == "Stop":
+            if step["class"] == "Stop" and name == END:
                 continue
             if name == "start" and not step.get("require_user_action") and step["class"] in ("Start", "Simple"):
                 start["next"] = _first_output(step)
             elif step.get("require_user_action"):
-                _convert_task(name, step, actions, new)
+                _convert_task(name, step, steps, actions, new)
             else:
                 new[name] = _convert_automatic(step)
     except (KeyError, IndexError, TypeError, AttributeError) as e:
@@ -327,7 +352,13 @@ def _first_output(step: dict) -> str:
     return (step.get("outputs") or [END])[0] or END
 
 
-def _convert_task(name: str, step: dict, actions: dict, new: dict) -> None:
+def _free_name(wanted: str, steps: dict, new: dict) -> str:
+    while wanted in steps or wanted in new:
+        wanted += "_"
+    return wanted
+
+
+def _convert_task(name: str, step: dict, steps: dict, actions: dict, new: dict) -> None:
     task: dict = {"type": "task", "actions": {}}
     if step.get("role"):
         task["roles"] = list(step["role"])
@@ -336,9 +367,12 @@ def _convert_task(name: str, step: dict, actions: dict, new: dict) -> None:
     if "allow_self_approval" in step:
         task["allow_self_approval"] = step["allow_self_approval"]
     after = None
-    if step["class"] not in (*_CHOICES, "Simple", "Start", "Cancel"):
+    if step["class"] == "Cancel":
+        after = _free_name(f"{name}__cancelled", steps, new)
+        new[after] = _convert_automatic(step)
+    elif step["class"] not in (*_CHOICES, "Simple", "Start", "Stop"):
         # A step that calls a service does so once the person has acted.
-        after = f"{name}__run"
+        after = _free_name(f"{name}__run", steps, new)
         new[after] = _convert_automatic(step)
     for action in actions:
         if action == "save":
@@ -356,7 +390,7 @@ def _convert_task(name: str, step: dict, actions: dict, new: dict) -> None:
         if step["class"] in _CHOICES:
             routes = _old_routes(step, action)
         else:
-            target = after or (END if step["class"] == "Cancel" else _first_output(step))
+            target = after or _first_output(step)
             routes = [{"to": target, "label": "Simple step executed"}]
         # An action that could only ever stay here is not an action.
         if any(t != name for t in targets(routes)):
@@ -370,6 +404,8 @@ def _convert_automatic(step: dict) -> dict:
         return {"type": "decision", "routes": _old_routes(step, None)}
     if kind == "Cancel":
         return {"type": "end", "outcome": "cancelled"}
+    if kind == "Stop":
+        return {"type": "end"}
     following = _first_output(step)
     if kind in ("Start", "Simple") or (kind == "RESTCall" and not step.get("url")):
         return {"type": "set", "next": following}

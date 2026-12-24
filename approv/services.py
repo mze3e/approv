@@ -7,23 +7,35 @@ trail.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import smtplib
 from email.mime.text import MIMEText
+from string import Formatter
 from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
+
+
+HTTP_DEADLINE = 60  # seconds for a whole request, however slowly the reply arrives
 
 
 class ServiceError(RuntimeError):
     pass
 
 
-def fill(template: str, data: dict) -> str:
+class _UrlFormatter(Formatter):
+    """Format a value as written, then encode it, so it cannot change the address."""
+
+    def format_field(self, value, format_spec):
+        return quote(super().format_field(value, format_spec), safe="")
+
+
+def fill(template: str, data: dict, formatter: Formatter = Formatter()) -> str:
     """Put case fields into ``{name}`` placeholders; leave the text if one is missing."""
     try:
-        return str(template).format(**data)
+        return formatter.vformat(str(template), (), data)
     except (KeyError, IndexError, ValueError, AttributeError):
         return str(template)
 
@@ -33,24 +45,29 @@ def run(step: dict, data: dict, key: str) -> tuple[str, dict | None]:
     return {"http": http, "email": email, "sms": sms}[step["type"]](step, data, key)
 
 
+async def _request(method: str, url: str, **kwargs):
+    import httpx
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        return await asyncio.wait_for(client.request(method, url, **kwargs), HTTP_DEADLINE)
+
+
 def http(step: dict, data: dict, key: str) -> tuple[str, dict | None]:
     import httpx
 
-    # Values are encoded, so a field cannot change which address is called.
-    safe = {k: quote(str(v), safe="") for k, v in data.items()}
     body = {k: fill(v, data) if isinstance(v, str) else v for k, v in (step.get("body") or {}).items()}
     # The same key is sent on every retry, for services that can spot repeats.
     headers = {**(step.get("headers") or {}), "Idempotency-Key": key}
     try:
-        response = httpx.request(
-            str(step.get("method", "GET")).upper(), fill(step["url"], safe), json=body or None,
-            headers=headers, timeout=30,
-        )
+        response = asyncio.run(_request(
+            str(step.get("method", "GET")).upper(), fill(step["url"], data, _UrlFormatter()),
+            json=body or None, headers=headers,
+        ))
         response.raise_for_status()
         result = {"response": response.json()} if step.get("save_as") else None
     except httpx.HTTPStatusError as e:
         raise ServiceError(f"Web request failed with status {e.response.status_code}") from e
-    except (httpx.HTTPError, ValueError) as e:
+    except (httpx.HTTPError, ValueError, TimeoutError) as e:
         raise ServiceError(f"Web request failed ({type(e).__name__})") from e
     return f"Web request returned {response.status_code}", result
 
@@ -72,7 +89,9 @@ def send_mail(recipients: list[str], subject: str, body: str, smtp: dict | None 
         server.starttls()
         if user:
             server.login(user, smtp.get("smtp_pass") or os.environ.get("SMTP_PASS", ""))
-        server.sendmail(message["From"], recipients, message.as_string())
+        refused = server.sendmail(message["From"], recipients, message.as_string())
+        if refused:
+            raise smtplib.SMTPRecipientsRefused(refused)
     return True
 
 

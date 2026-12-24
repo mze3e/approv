@@ -4,7 +4,7 @@ form:
     supplier: {title: Supplier name, type: text_input}
     country: {title: Country, type: text_input}
     annual_value: {title: Expected yearly spend, type: number_input}
-    handles_data: {title: "Will they handle personal data?", type: checkbox}
+    handles_data: {title: "Will they handle personal data?", type: radio, options: ["Yes", "No"]}
     comments: {title: Comments, type: text_area}
   actions:
     save: {title: Save}

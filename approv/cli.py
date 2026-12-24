@@ -267,7 +267,9 @@ def convert(workflow_file, form_file):
     from approv import definition
 
     config = _fail_cleanly(
-        lambda: definition.load(Path(workflow_file).read_text(), Path(form_file).read_text())
+        lambda: definition.load(
+            Path(workflow_file).read_text(encoding="utf-8"), Path(form_file).read_text(encoding="utf-8")
+        )
     )
     click.echo(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), nl=False)
 

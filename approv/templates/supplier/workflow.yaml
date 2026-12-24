@@ -42,7 +42,7 @@ steps:
     type: decision
     routes:
       # Anything but a clear "no" is checked.
-      - {if: "handles_data == False", to: join, label: No personal data}
+      - {if: "handles_data == 'No'", to: join, label: No personal data}
       - {to: security, label: Handles personal data}
   security:
     type: task

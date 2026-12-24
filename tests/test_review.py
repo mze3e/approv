@@ -188,10 +188,10 @@ def test_reject_is_refused_when_no_reject_branch_would_run(step):
 def test_audit_text_has_no_url_or_error_detail(monkeypatch, status):
     import httpx
 
-    def request(method, url, **kwargs):
+    async def request(self, method, url, **kwargs):
         return httpx.Response(status, request=httpx.Request(method, url))
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
     step = {"type": "http", "url": "http://host.invalid/hook?token=s3cret", "next": "stop"}
     with pytest.raises(services.ServiceError) as caught:
         services.run(step, {}, "key")

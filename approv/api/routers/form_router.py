@@ -21,6 +21,7 @@ router = APIRouter()
 @router.get("/{instance_id}", response_model=FormSpec)
 def get_form_spec(
     instance_id: int,
+    task_id: int | None = None,
     current_user: UserContext = Depends(get_current_user),
     db: Database = Depends(get_db),
 ):
@@ -62,6 +63,8 @@ def get_form_spec(
         instance["started_by"] == current_user.user_id or ADMIN_ROLE in current_user.roles
     )
     mine = actionable_tasks(db.execute_read, instance, current_user)
+    # One person can hold several tasks in a case; show the one they opened.
+    mine = [t for t in mine if t["task_id"] == task_id] or mine
     if not mine:
         for field in spec.fields:
             field.disabled = True

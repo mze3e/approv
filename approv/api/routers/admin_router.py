@@ -278,7 +278,8 @@ def skip_job(
         with db.transaction() as tx:
             job = _failed_job(tx, job_id)
             tx.update("jobs", job_id, {"status": "skipped"})
-            if job["kind"] in SERVICES:
+            # Reminders and escalations move nothing, so skipping them ends there.
+            if job["kind"] in (*SERVICES, "timer"):
                 Case(tx, job["instance_id"], current_user.user_id, ADMIN_ROLE).job_succeeded(
                     job, note="Step skipped by an administrator"
                 )

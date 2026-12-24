@@ -37,6 +37,8 @@ class Calendar:
         self.workdays = {DAYS.index(str(d).lower()[:3]) for d in values["workdays"]}
         self.start = time.fromisoformat(str(values["start"]))
         self.end = time.fromisoformat(str(values["end"]))
+        if self.start.tzinfo or self.end.tzinfo:
+            raise ValueError("Calendar times take no offset; set 'timezone' instead")
         self.holidays = {date.fromisoformat(str(d)) for d in values["holidays"] or []}
         if not self.workdays or self.start >= self.end:
             raise ValueError("The calendar has no working time")

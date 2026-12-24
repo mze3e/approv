@@ -109,7 +109,7 @@ def show_sidebar():
         st.write(f"**{user['username']}**")
         st.caption(f"Roles: {', '.join(user.get('roles', []))}")
         if st.button("Logout"):
-            for key in ["token", "user", "active_instance_id"]:
+            for key in ["token", "user", "active_instance_id", "active_task_id"]:
                 st.session_state.pop(key, None)
             client.token = None
             if getattr(st.user, "is_logged_in", False):
@@ -147,6 +147,7 @@ def show_home():
             try:
                 result = client.start_workflow(options[selected])
                 st.session_state.active_instance_id = result["instance_id"]
+                st.session_state.pop("active_task_id", None)
                 st.success(f"Workflow started (Instance #{result['instance_id']})")
                 st.rerun()
             except Exception as e:
@@ -162,7 +163,7 @@ def show_home():
         st.subheader(f"Workflow Instance #{instance_id}")
 
         try:
-            form_spec = client.get_form_spec(instance_id)
+            form_spec = client.get_form_spec(instance_id, st.session_state.get("active_task_id"))
         except Exception as e:
             st.error(f"Failed to load form: {e}")
             return

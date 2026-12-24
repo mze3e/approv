@@ -127,7 +127,7 @@ class FormSpecBuilder:
         elif field_type == "multiselect":
             return []
         elif field_type == "number_input":
-            return 0.0
+            return None  # unanswered is not zero
         elif field_type == "date_input":
             return date.today().isoformat()
         elif field_type == "time_input":

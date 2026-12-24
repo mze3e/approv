@@ -18,6 +18,9 @@ class ExprError(ValueError):
 
 
 MAX_LENGTH = 500
+# Limits on what evaluating may build, however often a workflow repeats it.
+MAX_TEXT = 10_000
+MAX_NUMBER = 10**18
 
 
 def _days_between(start, end):
@@ -76,7 +79,12 @@ def _value(node, data):
     if isinstance(node, ast.Name):
         return data.get(node.id)
     if isinstance(node, (ast.List, ast.Tuple)):
-        return [_value(v, data) for v in node.elts]
+        items = [_value(v, data) for v in node.elts]
+        if any(isinstance(v, (list, dict)) for v in items):
+            raise ExprError("A list cannot hold lists")
+        if sum(len(v) for v in items if isinstance(v, str)) > MAX_TEXT:
+            raise ExprError("The list is too large")
+        return items
     if isinstance(node, ast.BoolOp):
         stop_at = isinstance(node.op, ast.Or)
         for part in node.values:
@@ -93,7 +101,16 @@ def _value(node, data):
         both_text = isinstance(node.op, ast.Add) and all(isinstance(v, str) for v in (left, right))
         if not (both_numbers or both_text):
             raise ExprError("Arithmetic needs numbers")
-        return ARITHMETIC[type(node.op)](left, right)
+        if both_text:
+            if len(left) + len(right) > MAX_TEXT:
+                raise ExprError("The text is too long")
+            return left + right
+        if any(abs(v) > MAX_NUMBER for v in (left, right)):
+            raise ExprError("The number is too large")
+        result = ARITHMETIC[type(node.op)](left, right)
+        if not abs(result) <= MAX_NUMBER:
+            raise ExprError("The number is too large")
+        return result
     if isinstance(node, ast.Call):
         args = [_value(a, data) for a in node.args]
         if node.func.id == "field":
@@ -117,6 +134,6 @@ def _compare(op, left, right) -> bool:
         if right is None:
             return False
         return (left in right) is isinstance(op, ast.In)
-    if left is None or right is None:
+    if left in (None, "") or right in (None, ""):
         return False
     return ORDER[type(op)](left, right)

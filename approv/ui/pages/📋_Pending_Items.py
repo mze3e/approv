@@ -34,6 +34,7 @@ else:
             col3.write(f"Due: {task['due_at'][:16]} UTC" if task.get("due_at") else "No due date")
             if col4.button("Open", key=f"open_{task['task_id']}"):
                 st.session_state.active_instance_id = task["instance_id"]
+                st.session_state.active_task_id = task["task_id"]
                 st.switch_page("Home.py")
 
     st.divider()

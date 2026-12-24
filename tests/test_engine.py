@@ -9,7 +9,7 @@ import yaml
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
-from approv import definition, expr, worker
+from approv import definition, expr, services, worker
 from approv.api.main import app
 from approv.cli import cli
 from approv.db import db_manager, now
@@ -120,17 +120,17 @@ def test_expense_decision_table(world, amount, category, first):
     assert world.act("finance", case, "paid")["outcome"] == "approved"
 
 
-@pytest.mark.parametrize("handles_data", [True, False])
+@pytest.mark.parametrize("handles_data", ["Yes", "No"])
 def test_supplier_checks_run_in_parallel_and_survive_a_restart(world, handles_data):
     case = world.start("Supplier onboarding")
     body = world.act("requester", case, "submit", supplier="Acme", handles_data=handles_data)
-    branches = ["finance", "legal"] + (["security"] if handles_data else [])
+    branches = ["finance", "legal"] + (["security"] if handles_data == "Yes" else [])
     assert body["current_status"] == ", ".join(branches)
     world.act("legal", case, "approve")
     restart(world)
     assert world.case(case)["current_status"] == ", ".join(b for b in branches if b != "legal")
     world.act("finance", case, "approve")
-    if handles_data:
+    if handles_data == "Yes":
         world.act("manager", case, "approve", expect=403)  # the join is not reached yet
         world.act("security", case, "approve")
     assert world.case(case)["current_status"] == "final"
@@ -139,7 +139,7 @@ def test_supplier_checks_run_in_parallel_and_survive_a_restart(world, handles_da
 
 def test_one_rejecting_branch_ends_the_others(world):
     case = world.start("Supplier onboarding")
-    world.act("requester", case, "submit", handles_data=True)
+    world.act("requester", case, "submit", handles_data="Yes")
     assert world.act("finance", case, "reject")["outcome"] == "rejected"
     assert world.waiting("legal") == [] and world.waiting("security") == []
 
@@ -185,7 +185,7 @@ def test_reminder_and_escalation(world):
 
 def test_cancel(world):
     case = world.start("Supplier onboarding")
-    world.act("requester", case, "submit", handles_data=True)
+    world.act("requester", case, "submit", handles_data="Yes")
     world.post("manager", f"/workflows/{case}/cancel", expect=403)
     body = world.post("requester", f"/workflows/{case}/cancel")
     assert (body["status"], body["current_status"]) == ("cancelled", "stop")
@@ -267,11 +267,11 @@ def answer(monkeypatch, *statuses):
 
     calls, remaining = [], list(statuses)
 
-    def request(method, url, **kwargs):
+    async def request(self, method, url, **kwargs):
         calls.append((url, kwargs["headers"]["Idempotency-Key"]))
         return httpx.Response(remaining.pop(0), json={"ok": True}, request=httpx.Request(method, url))
 
-    monkeypatch.setattr(httpx, "request", request)
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
     return calls
 
 
@@ -436,8 +436,186 @@ def test_cases_from_the_previous_version_get_their_tasks(tmp_path):
         assert db.execute_read("SELECT instance_id, step, status FROM tasks") == [
             {"instance_id": 1, "step": "president", "status": "open"}
         ]
+        # The task just made is counted, so the next visit cannot reuse its number.
+        assert '"seq": 2' in db.execute_read_one(
+            "SELECT state_json FROM workflow_instances WHERE instance_id = 1"
+        )["state_json"]
         assert [r["status"] for r in db.execute_read(
             "SELECT status FROM workflow_instances ORDER BY instance_id"
         )] == ["running", "completed"]
     finally:
         db.close()
+
+
+# --- Cases found in review ---
+
+
+def form_of(world, who, case, **params):
+    return world.get(who, f"/forms/{case}", **params)
+
+
+def test_an_untouched_amount_stays_empty(world):
+    case = world.start("Purchase request")
+    [amount] = [f for f in form_of(world, "requester", case)["fields"] if f["name"] == "amount"]
+    assert amount["value"] is None
+    world.act("requester", case, "submit", item="x", amount=None)
+    assert world.act("manager", case, "approve")["current_status"] == "finance"
+
+
+def test_an_unanswered_data_question_is_checked(world):
+    case = world.start("Supplier onboarding")
+    [field] = [f for f in form_of(world, "requester", case)["fields"] if f["name"] == "handles_data"]
+    assert field["value"] == "Yes"
+
+
+def test_the_task_opened_is_the_task_shown(world):
+    world.add("Two", {"start": {"next": "split"}, "steps": {
+        "split": {"type": "parallel", "branches": ["a", "b"], "next": "stop"},
+        "a": task(go="join"), "b": task(stop_it="join"),
+    }})
+    case = world.start("Two")
+    second = [t for t in world.get("requester", "/tasks/pending") if t["step"] == "b"][0]
+    spec = form_of(world, "requester", case, task_id=second["task_id"])
+    assert spec["task_id"] == second["task_id"] and [a["key"] for a in spec["actions"]] == ["save", "stop_it"]
+
+
+@pytest.mark.parametrize("order", [["approve", "reject"], ["reject", "approve"]])
+def test_require_all_does_not_depend_on_the_order_of_actions(world, order):
+    step = {"type": "task", "roles": ["APPROVER", "FINANCE"], "require": "all",
+            "actions": {action: "stop" for action in order}}
+    world.add("All", {"start": {"next": "a"}, "steps": {"a": step}})
+    case = world.start("All")
+    assert world.act("manager", case, "approve")["status"] == "running"
+    assert world.act("finance", case, "approve")["status"] == "completed"
+
+
+def test_a_start_route_list(world):
+    world.add("Routed", {"start": {"next": [{"to": "a"}]}, "steps": {"a": task()}})
+    assert world.case(world.start("Routed"))["current_status"] == "a"
+
+
+def test_skipping_a_failed_timer_moves_the_case_on(world):
+    world.add("Late", {"start": {"next": "wait"}, "steps": {
+        "wait": {"type": "timer", "wait": "1m", "next": "a"},
+        "a": {"type": "task", "users": ["nobody"], "actions": {"go": "stop"}}, "b": task()}})
+    case = world.start("Late")
+    run_jobs(days=1)
+    [job] = world.get("admin", "/admin/jobs")
+    assert job["kind"] == "timer"
+    world.post("admin", f"/admin/jobs/{job['job_id']}/skip", expect=409)  # the user is still missing
+    admin = world.people["admin"]
+    world.api.client.post("/admin/users", headers=admin,
+                          json={"username": "nobody", "password": "password-1", "role_ids": []})
+    world.post("admin", f"/admin/jobs/{job['job_id']}/skip")
+    assert world.case(case)["current_status"] == "a"
+
+
+def test_a_failing_error_path_leaves_a_failed_job(world, monkeypatch):
+    world.add("Bad path", {"start": {"next": "call"}, "steps": {
+        "call": {"type": "http", "url": "http://service.invalid", "retries": 0,
+                 "next": "stop", "on_error": "a"},
+        "a": {"type": "task", "users": ["nobody"], "actions": {"go": "stop"}}}})
+    world.start("Bad path")
+    answer(monkeypatch, 500)
+    run_jobs()
+    [job] = world.get("admin", "/admin/jobs")
+    assert "on_error path failed" in job["last_error"]
+
+
+def test_cancelling_while_a_call_runs_cancels_its_job(world, monkeypatch):
+    case = calling(world)
+
+    def slow(step, data, key):
+        world.post("requester", f"/workflows/{case}/cancel")
+        raise services.ServiceError("late")
+
+    monkeypatch.setattr(services, "run", slow)
+    run_jobs()
+    assert db_manager.execute_read_one("SELECT status FROM jobs")["status"] == "cancelled"
+
+
+def test_a_slow_service_is_cut_off(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    async def request(self, method, url, **kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(httpx.AsyncClient, "request", request)
+    monkeypatch.setattr(services, "HTTP_DEADLINE", 0.1)
+    with pytest.raises(services.ServiceError):
+        services.run({"type": "http", "url": "http://service.invalid"}, {}, "key")
+
+
+def test_url_values_keep_their_format_and_are_encoded():
+    text = services.fill("/{n:04d}/{name}", {"n": 12, "name": "a/../b"}, services._UrlFormatter())
+    assert text == "/0012/a%2F..%2Fb"
+
+
+def test_a_refused_recipient_is_a_failure(monkeypatch):
+    import smtplib
+
+    class Server:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def starttls(self):
+            pass
+
+        def sendmail(self, sender, recipients, message):
+            return {recipients[0]: (550, b"no")}
+
+    monkeypatch.setenv("SMTP_HOST", "mail.invalid")
+    monkeypatch.setattr(smtplib, "SMTP", Server)
+    with pytest.raises(smtplib.SMTPException):
+        services.send_mail(["a@example.com", "b@example.com"], "s", "b")
+
+
+@pytest.mark.parametrize("source", ["x + x", "[x, x]", "n * n", "n + n"])
+def test_expressions_cannot_grow_without_limit(source):
+    with pytest.raises(expr.ExprError):
+        expr.evaluate(source, {"x": "a" * 6000, "n": 10**18})
+
+
+def test_empty_text_is_not_ordered():
+    assert not expr.evaluate("amount <= 1000", {"amount": ""})
+    assert not expr.evaluate("day < '2026-01-01'", {"day": ""})
+
+
+def test_offset_times_are_refused():
+    with pytest.raises(ValueError, match="offset"):
+        Calendar({"start": "09:00+01:00", "end": "17:00+01:00"})
+
+
+def test_join_reached_without_a_split_is_refused():
+    source = yaml.safe_dump({"format": 2, "start": {"next": "choose"}, "steps": {
+        "choose": task(split="split", direct="a"),
+        "split": {"type": "parallel", "branches": ["a", "b"], "next": "stop"},
+        "a": task(go="join"), "b": task(go="join")}})
+    with pytest.raises(definition.DefinitionError, match="outside a parallel"):
+        definition.load(source)
+
+
+def test_conversion_keeps_named_stops_cancels_and_existing_names():
+    old = {"workflow": {
+        "start": {"class": "Start", "outputs": ["review"]},
+        "review": {"class": "RESTCall", "require_user_action": True, "url": "http://x.invalid",
+                   "outputs": ["review__run"]},
+        "review__run": {"class": "Simple", "require_user_action": True, "outputs": ["withdraw"]},
+        "withdraw": {"class": "Cancel", "require_user_action": True, "outputs": ["finished"]},
+        "finished": {"class": "Stop"},
+    }}
+    converted = definition.convert(old, {"form": {"actions": {"approve": {}}}})
+    definition.check(converted)
+    steps = converted["steps"]
+    assert steps["review__run"]["type"] == "task" and steps["review__run_"]["type"] == "http"
+    assert steps["finished"] == {"type": "end"}
+    target = steps["withdraw"]["actions"]["approve"][0]["to"]
+    assert steps[target] == {"type": "end", "outcome": "cancelled"}
