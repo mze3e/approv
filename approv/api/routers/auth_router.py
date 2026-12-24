@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from approv.api.auth import create_access_token, verify_password
-from approv.api.dependencies import get_current_user, get_db
-from approv.api.schemas import LoginRequest, LoginResponse, UserInfo
-from approv.db import Database
+from approv import oidc, sso
+from approv.api.auth import SSO_TOKEN_EXPIRE_HOURS, create_access_token, verify_password
+from approv.api.dependencies import get_current_user, get_db, load_context
+from approv.api.schemas import LoginRequest, LoginResponse, SsoRequest, UserInfo
+from approv.db import Database, has_users
 from approv.models import UserContext
 
 router = APIRouter()
@@ -16,7 +17,8 @@ router = APIRouter()
 @router.post("/login", response_model=LoginResponse)
 def login(req: LoginRequest, db: Database = Depends(get_db)):
     user = db.execute_read_one(
-        "SELECT user_id, username, email, password_hash, is_active FROM users WHERE username = ?",
+        "SELECT user_id, username, email, password_hash, is_active FROM users "
+        "WHERE username = ? AND COALESCE(auth_source, 'local') = 'local'",
         (req.username,),
     )
     if not user:
@@ -48,6 +50,37 @@ def login(req: LoginRequest, db: Database = Depends(get_db)):
     )
 
 
+@router.get("/config")
+def sign_in_options():
+    return {"sso": oidc.enabled()}
+
+
+@router.post("/sso", response_model=LoginResponse)
+def sso_login(req: SsoRequest, db: Database = Depends(get_db)):
+    """Exchange a verified identity token for an ApproV token."""
+    try:
+        claims = oidc.verify_id_token(req.id_token)
+    except oidc.TokenError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    # The local administrator from setup must exist before anyone signs in.
+    if not has_users(db):
+        raise HTTPException(status_code=409, detail="Finish setup first")
+    values = claims.get(oidc.roles_claim()) or []
+    values = [values] if isinstance(values, str) else [str(v) for v in values]
+    try:
+        with db.transaction() as tx:
+            user_id = sso.sign_in(tx, claims, values)
+    except sso.Refused as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    user = db.execute_read_one("SELECT user_id, username, email FROM users WHERE user_id = ?", (user_id,))
+    context = load_context(db, user_id, user["username"])
+    token = create_access_token(user_id, user["username"], context.roles, hours=SSO_TOKEN_EXPIRE_HOURS)
+    return LoginResponse(
+        access_token=token,
+        user=UserInfo(user_id=user_id, username=user["username"], email=user["email"], roles=context.roles),
+    )
+
+
 @router.get("/me", response_model=UserInfo)
 def get_me(
     current_user: UserContext = Depends(get_current_user),
@@ -60,19 +93,10 @@ def get_me(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # Get permissions via roles
-    permissions = db.execute_read(
-        """SELECT DISTINCT p.permission_name FROM permissions p
-           JOIN role_permissions rp ON p.permission_id = rp.permission_id
-           JOIN user_roles ur ON rp.role_id = ur.role_id
-           WHERE ur.user_id = ?""",
-        (current_user.user_id,),
-    )
-
     return UserInfo(
         user_id=user["user_id"],
         username=user["username"],
         email=user.get("email"),
         roles=current_user.roles,
-        permissions=[p["permission_name"] for p in permissions],
+        permissions=current_user.permissions,
     )

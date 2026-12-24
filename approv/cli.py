@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import click
 
-from approv import settings
+from approv import oidc, settings
 
 UI = Path(__file__).resolve().parent / "ui" / "Home.py"
 
@@ -46,6 +47,8 @@ def start(host, port, api_host, api_port, data):
     """Run the API and the web page until stopped."""
     _use(data)
     api_url = local_url(api_host, api_port)
+    shown = "localhost" if host in ("127.0.0.1", "0.0.0.0") else host
+    public_url = (os.environ.get("APPROV_URL") or f"http://{shown}:{port}").rstrip("/")
     # One API process: it is the only writer of the data.
     api = [sys.executable, "-m", "uvicorn", "approv.api.main:app", "--host", api_host, "--port", str(api_port)]
     ui = [
@@ -53,6 +56,13 @@ def start(host, port, api_host, api_port, data):
         "--server.address", host, "--server.port", str(port),
         "--server.headless", "true", "--browser.gatherUsageStats", "false",
     ]
+    if oidc.enabled():
+        ui += ["--secrets.files", str(_write_sso_secrets(public_url))]
+    elif oidc.client_id() or os.environ.get("APPROV_ENTRA_TENANT_ID"):
+        raise click.ClickException(
+            "Single sign-on needs APPROV_OIDC_CLIENT_ID and either APPROV_ENTRA_TENANT_ID (your tenant's id) "
+            "or APPROV_OIDC_METADATA_URL"
+        )
 
     def stop(*_):
         raise KeyboardInterrupt
@@ -63,8 +73,7 @@ def start(host, port, api_host, api_port, data):
     try:
         _wait_for(f"{api_url}/health", processes[0])
         processes.append(subprocess.Popen(ui, env={**os.environ, "APPROV_API_URL": api_url}))
-        shown = "localhost" if host in ("127.0.0.1", "0.0.0.0") else host
-        click.echo(f"\nApproV is running at http://{shown}:{port}  (Ctrl+C to stop)\n")
+        click.echo(f"\nApproV is running at {public_url}  (Ctrl+C to stop)\n")
         while all(p.poll() is None for p in processes):
             time.sleep(0.5)
         code = 1
@@ -76,6 +85,38 @@ def start(host, port, api_host, api_port, data):
         for process in reversed(processes):
             _stop(process)
     sys.exit(code)
+
+
+def _write_sso_secrets(public_url: str) -> Path:
+    """Streamlit reads its sign-in settings from a file; write one only we can read."""
+    secret = os.environ.get("APPROV_OIDC_CLIENT_SECRET")
+    if not secret:
+        raise click.ClickException("Single sign-on needs APPROV_OIDC_CLIENT_SECRET")
+    folder = settings.data_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    cookie_path = folder / "cookie.key"
+    if not cookie_path.exists():
+        _write_private(cookie_path, secrets.token_hex(32))
+    values = {
+        "redirect_uri": f"{public_url}/oauth2callback",
+        "cookie_secret": cookie_path.read_text().strip(),
+        "client_id": oidc.client_id(),
+        "client_secret": secret,
+        "server_metadata_url": oidc.metadata_url(),
+        "expose_tokens": "id",
+    }
+    path = folder / "streamlit-secrets.toml"
+    # A JSON string is also a valid TOML string.
+    _write_private(path, "[auth]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in values.items()))
+    return path.resolve()
+
+
+def _write_private(path: Path, text: str) -> None:
+    temp = path.with_name(path.name + ".tmp")
+    temp.unlink(missing_ok=True)
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(text)
+    os.replace(temp, path)
 
 
 def local_url(host: str, port: int) -> str:
@@ -192,6 +233,27 @@ def restore(source, copy, remote, data):
     click.echo(f"Restored into {_fail_cleanly(run)}")
     if not (remote or os.environ.get("APPROV_REMOTE")):
         click.echo("Data is now only on this server. Set APPROV_REMOTE to copy it elsewhere.")
+
+
+@cli.command("verify-audit")
+@_data_option
+def verify_audit(data):
+    """Check that no audit entry was changed or removed. Works while ApproV is running."""
+    _use(data)
+
+    def run():
+        from flashduck import Store
+
+        from approv import audit
+        from approv.db import _plain
+
+        with Store.open(settings.data_dir(), read_only=True) as store:
+            return audit.check(lambda sql: _plain(store.query(sql)))
+
+    result = _fail_cleanly(run)
+    if not result["ok"]:
+        raise click.ClickException(f"The audit trail was altered (first bad entry: {result['first_bad'] or 'end'})")
+    click.echo(f"{result['entries']} entries unchanged. Latest hash: {result['head'] or '-'}")
 
 
 @cli.command()

@@ -14,6 +14,8 @@ from approv.passwords import hash_password, verify_password  # noqa: F401
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_HOURS = 24
+# Shorter, so that roles removed at the provider take effect the same working day.
+SSO_TOKEN_EXPIRE_HOURS = 8
 
 
 def secret_key() -> str:
@@ -44,8 +46,10 @@ def _create_secret(path: str) -> None:
         os.remove(tmp)
 
 
-def create_access_token(user_id: int, username: str, roles: list[str]) -> str:
-    expire = datetime.now(timezone.utc) + timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+def create_access_token(
+    user_id: int, username: str, roles: list[str], hours: int = ACCESS_TOKEN_EXPIRE_HOURS
+) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(hours=hours)
     payload = {"sub": str(user_id), "username": username, "roles": roles, "exp": expire}
     return jwt.encode(payload, secret_key(), algorithm=ALGORITHM)
 

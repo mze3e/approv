@@ -36,10 +36,15 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",
         )
+    return load_context(db, user["user_id"], user["username"])
+
+
+def load_context(db: Database, user_id: int, username: str) -> UserContext:
+    """Everything the account may do, read now."""
     roles = db.execute_read(
         """SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id
            WHERE ur.user_id = ? AND r.is_active = 1 ORDER BY r.role_id""",
-        (user["user_id"],),
+        (user_id,),
     )
     permissions = db.execute_read(
         """SELECT DISTINCT p.permission_name FROM permissions p
@@ -47,13 +52,33 @@ def get_current_user(
            JOIN user_roles ur ON rp.role_id = ur.role_id
            JOIN roles r ON r.role_id = ur.role_id
            WHERE ur.user_id = ? AND r.is_active = 1""",
-        (user["user_id"],),
+        (user_id,),
     )
+    workflow_roles: dict[int, list[str]] = {}
+    # ADMIN is system-wide only, whatever the data says.
+    for row in db.execute_read(
+        """SELECT s.wf_def_id, r.role_name FROM scoped_roles s JOIN roles r ON r.role_id = s.role_id
+           WHERE s.user_id = ? AND r.is_active = 1 AND r.role_name != ? ORDER BY r.role_id""",
+        (user_id, ADMIN_ROLE),
+    ):
+        workflow_roles.setdefault(row["wf_def_id"], []).append(row["role_name"])
+    workflow_permissions: dict[int, list[str]] = {}
+    for row in db.execute_read(
+        """SELECT DISTINCT s.wf_def_id, p.permission_name FROM scoped_roles s
+           JOIN roles r ON r.role_id = s.role_id
+           JOIN role_permissions rp ON rp.role_id = s.role_id
+           JOIN permissions p ON p.permission_id = rp.permission_id
+           WHERE s.user_id = ? AND r.is_active = 1 AND r.role_name != ?""",
+        (user_id, ADMIN_ROLE),
+    ):
+        workflow_permissions.setdefault(row["wf_def_id"], []).append(row["permission_name"])
     return UserContext(
-        user_id=user["user_id"],
-        username=user["username"],
+        user_id=user_id,
+        username=username,
         roles=[r["role_name"] for r in roles],
         permissions=[p["permission_name"] for p in permissions],
+        workflow_roles=workflow_roles,
+        workflow_permissions=workflow_permissions,
     )
 
 

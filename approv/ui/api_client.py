@@ -76,6 +76,14 @@ class ApprovClient:
     def get_me(self) -> dict:
         return self._get("/auth/me")
 
+    def auth_config(self) -> dict:
+        return self._get("/auth/config")
+
+    def sso_login(self, id_token: str) -> dict:
+        data = self._post("/auth/sso", {"id_token": id_token})
+        self.token = data["access_token"]
+        return data
+
     # --- Workflows ---
 
     def start_workflow(self, wf_def_id: int) -> dict:
@@ -133,6 +141,27 @@ class ApprovClient:
 
     def update_user(self, user_id: int, data: dict) -> dict:
         return self._put(f"/admin/users/{user_id}", data)
+
+    def set_workflow_roles(self, user_id: int, assignments: list[dict]) -> dict:
+        return self._put(f"/admin/users/{user_id}/workflow-roles", {"assignments": assignments})
+
+    # --- Admin: access ---
+
+    def get_role_mappings(self) -> list:
+        return self._get("/admin/role-mappings")
+
+    def create_role_mapping(self, data: dict) -> dict:
+        return self._post("/admin/role-mappings", data)
+
+    def delete_role_mapping(self, mapping_id: int) -> None:
+        resp = requests.delete(f"{self.base_url}/admin/role-mappings/{mapping_id}", headers=self._headers())
+        self._check(resp)
+
+    def explain_access(self, instance_id: int, user_id: int) -> dict:
+        return self._get(f"/admin/access/{instance_id}", params={"user_id": user_id})
+
+    def verify_audit(self) -> dict:
+        return self._get("/admin/audit/verify")
 
     # --- Admin: Roles ---
 

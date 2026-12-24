@@ -9,8 +9,14 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from approv.api.dependencies import get_current_user, get_db, require_admin
+from approv import audit, sso
+from approv.access import can_act_on_instance, view_reasons
+from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import (
+    AccessExplanation,
+    RoleMapping,
+    RoleMappingRequest,
+    WorkflowRolesRequest,
     RoleCreateRequest,
     RoleResponse,
     UserCreateRequest,
@@ -48,9 +54,11 @@ def _check_definition(workflow_yaml: str | None, form_yaml: str | None) -> dict 
             steps = config.get("workflow") if isinstance(config, dict) else None
             if not isinstance(steps, dict) or "start" not in steps:
                 raise ValueError("Workflow YAML needs a 'workflow' section with a 'start' step")
+            _check_flag(config, "The workflow")
             for name, step in steps.items():
                 if not isinstance(step, dict) or "class" not in step:
                     raise ValueError(f"Step '{name}' needs a class")
+                _check_flag(step, f"Step '{name}'")
                 roles = step.get("role")
                 if roles is None:
                     roles = []
@@ -64,6 +72,46 @@ def _check_definition(workflow_yaml: str | None, form_yaml: str | None) -> dict 
     except (yaml.YAMLError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e))
     return steps
+
+
+def _check_flag(settings: dict, where: str):
+    if not isinstance(settings.get("allow_self_approval", False), bool):
+        raise ValueError(f"{where} needs 'allow_self_approval' to be true or false")
+
+
+def _check_local(user: dict):
+    if user.get("auth_source") == "sso":
+        raise HTTPException(
+            status_code=409, detail="This account signs in with single sign-on; manage it in the identity provider"
+        )
+
+
+def _check_grant(tx, role_id: int, wf_def_id: int):
+    """A role for one workflow, or for all of them when ``wf_def_id`` is 0."""
+    role = tx.get("roles", role_id)
+    if not role:
+        raise HTTPException(status_code=422, detail=f"Unknown role id: {role_id}")
+    if wf_def_id and not tx.get("workflow_definitions", wf_def_id):
+        raise HTTPException(status_code=422, detail=f"Unknown workflow id: {wf_def_id}")
+    if wf_def_id and role["role_name"] == ADMIN_ROLE:
+        raise HTTPException(status_code=422, detail="ADMIN cannot be limited to one workflow")
+
+
+def _user_info(db: Database, user_id: int) -> UserInfo:
+    user = db.execute_read_one("SELECT user_id, username, email, auth_source FROM users WHERE user_id = ?", (user_id,))
+    roles = db.execute_read(
+        "SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id "
+        "WHERE ur.user_id = ? ORDER BY r.role_id",
+        (user_id,),
+    )
+    scoped = db.execute_read(
+        "SELECT role_id, wf_def_id FROM scoped_roles WHERE user_id = ? ORDER BY wf_def_id, role_id", (user_id,)
+    )
+    return UserInfo(
+        user_id=user["user_id"], username=user["username"], email=user["email"],
+        roles=[r["role_name"] for r in roles], auth_source=user["auth_source"] or "local",
+        workflow_roles=scoped,
+    )
 
 
 def _check_roles(tx, role_ids: list[int]):
@@ -83,11 +131,13 @@ def _set_roles(tx, user_id: int, role_ids: list[int]):
 
 
 def _admin_count(tx, excluding_user: int) -> int:
+    """Local administrators only: single sign-on roles can vanish, and one must remain."""
     return tx.read_one(
         """SELECT COUNT(*) AS n FROM users u
            JOIN user_roles ur ON ur.user_id = u.user_id
            JOIN roles r ON r.role_id = ur.role_id
-           WHERE r.role_name = ? AND u.is_active = 1 AND u.user_id != ?""",
+           WHERE r.role_name = ? AND u.is_active = 1 AND u.user_id != ?
+             AND COALESCE(u.auth_source, 'local') = 'local'""",
         (ADMIN_ROLE, excluding_user),
     )["n"]
 
@@ -176,20 +226,8 @@ def list_users(
     current_user: UserContext = Depends(require_admin),
     db: Database = Depends(get_db),
 ):
-    users = db.execute_read("SELECT user_id, username, email FROM users WHERE is_active = 1 ORDER BY user_id")
-    result = []
-    for u in users:
-        roles = db.execute_read(
-            "SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id WHERE ur.user_id = ?",
-            (u["user_id"],),
-        )
-        result.append(UserInfo(
-            user_id=u["user_id"],
-            username=u["username"],
-            email=u.get("email"),
-            roles=[r["role_name"] for r in roles],
-        ))
-    return result
+    users = db.execute_read("SELECT user_id FROM users WHERE is_active = 1 ORDER BY user_id")
+    return [_user_info(db, u["user_id"]) for u in users]
 
 
 @router.post("/users", response_model=UserInfo)
@@ -204,11 +242,7 @@ def create_user(
         user_id = create_user_row(tx, req.username, req.password, req.email, req.phone)
         _set_roles(tx, user_id, req.role_ids)
 
-    roles = db.execute_read(
-        "SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id WHERE ur.user_id = ?",
-        (user_id,),
-    )
-    return UserInfo(user_id=user_id, username=req.username, email=req.email, roles=[r["role_name"] for r in roles])
+    return _user_info(db, user_id)
 
 
 @router.put("/users/{user_id}", response_model=UserInfo)
@@ -222,6 +256,8 @@ def update_user(
     if not existing:
         raise HTTPException(status_code=404, detail="User not found")
 
+    if req.password is not None or req.role_ids is not None:
+        _check_local(existing)
     if req.password is not None:
         _check_password(req.password)
     changes = {
@@ -247,12 +283,109 @@ def update_user(
         if req.role_ids is not None:
             _set_roles(tx, user_id, req.role_ids)
 
-    user = db.execute_read_one("SELECT user_id, username, email FROM users WHERE user_id = ?", (user_id,))
-    roles = db.execute_read(
-        "SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id WHERE ur.user_id = ?",
-        (user_id,),
+    return _user_info(db, user_id)
+
+
+@router.put("/users/{user_id}/workflow-roles", response_model=UserInfo)
+def set_workflow_roles(
+    user_id: int,
+    req: WorkflowRolesRequest,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Replace the roles this person holds for single workflows."""
+    with db.transaction() as tx:
+        user = tx.get("users", user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        _check_local(user)
+        wanted = set()
+        for item in req.assignments:
+            if not item.wf_def_id:
+                raise HTTPException(status_code=422, detail="Choose a workflow")
+            _check_grant(tx, item.role_id, item.wf_def_id)
+            wanted.add((item.role_id, item.wf_def_id))
+        sso.set_scoped_roles(tx, user_id, wanted)
+    return _user_info(db, user_id)
+
+
+# --- Single sign-on role mappings ---
+
+
+@router.get("/role-mappings", response_model=list[RoleMapping])
+def list_role_mappings(
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    return db.execute_read("SELECT mapping_id, value, role_id, wf_def_id FROM role_mappings ORDER BY value, mapping_id")
+
+
+@router.post("/role-mappings", response_model=RoleMapping)
+def create_role_mapping(
+    req: RoleMappingRequest,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    value = req.value.strip()
+    if not value:
+        raise HTTPException(status_code=422, detail="Enter the value the identity provider sends")
+    with db.transaction() as tx:
+        _check_grant(tx, req.role_id, req.wf_def_id)
+        mapping_id = tx.insert("role_mappings", {"value": value, "role_id": req.role_id, "wf_def_id": req.wf_def_id})
+    return RoleMapping(mapping_id=mapping_id, value=value, role_id=req.role_id, wf_def_id=req.wf_def_id)
+
+
+@router.delete("/role-mappings/{mapping_id}")
+def delete_role_mapping(
+    mapping_id: int,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    with db.transaction() as tx:
+        if not tx.get("role_mappings", mapping_id):
+            raise HTTPException(status_code=404, detail="Mapping not found")
+        tx.delete("role_mappings", mapping_id)
+    return {"message": "Removed"}
+
+
+# --- Access and audit checks ---
+
+
+@router.get("/access/{instance_id}", response_model=AccessExplanation)
+def explain_access(
+    instance_id: int,
+    user_id: int,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Why a person can, or cannot, see a case."""
+    instance = db.execute_read_one(
+        """SELECT wi.*, wd.workflow_yaml FROM workflow_instances wi
+           JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id WHERE wi.instance_id = ?""",
+        (instance_id,),
     )
-    return UserInfo(user_id=user["user_id"], username=user["username"], email=user.get("email"), roles=[r["role_name"] for r in roles])
+    user = db.execute_read_one("SELECT user_id, username, is_active FROM users WHERE user_id = ?", (user_id,))
+    if not instance or not user:
+        raise HTTPException(status_code=404, detail="No such case or user")
+    if not user["is_active"]:
+        return AccessExplanation(
+            username=user["username"], can_view=False, can_act=False, reasons=["The account is disabled"]
+        )
+    context = load_context(db, user_id, user["username"])
+    config = yaml.safe_load(instance["workflow_yaml"])
+    reasons = view_reasons(db, config, instance, context)
+    return AccessExplanation(
+        username=user["username"], can_view=bool(reasons),
+        can_act=can_act_on_instance(config, instance, context), reasons=reasons,
+    )
+
+
+@router.get("/audit/verify")
+def verify_audit(
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    return audit.check(db.execute_read)
 
 
 # --- Roles ---

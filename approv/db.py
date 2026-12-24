@@ -20,7 +20,7 @@ import yaml
 from flashduck import NotConfirmedError, Store
 from flashduck.remote import open_remote
 
-from approv import settings
+from approv import audit, settings
 from approv.access import ADMIN_ROLE
 from approv.passwords import hash_password, password_problem, verify_password
 
@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 
 TEXT, NUMBER, TIME = "VARCHAR", "BIGINT", "TIMESTAMP"
 
-# table -> (columns, key, unique groups)
-TABLES = {
+# table -> (columns, key, unique groups), as first created. Change it only by migration.
+_INITIAL = {
     "users": ({
         "user_id": NUMBER, "username": TEXT, "email": TEXT, "phone": TEXT, "password_hash": TEXT,
         "is_active": NUMBER, "created_at": TIME, "updated_at": TIME,
@@ -60,11 +60,32 @@ TABLES = {
     "counters": ({"name": TEXT, "value": NUMBER}, "name", []),
 }
 
+# Columns and tables added since, by migration 002.
+_NEW_COLUMNS = {"users": {"auth_source": TEXT, "external_id": TEXT}, "audit_trail": {"hash": TEXT}}
+_NEW_TABLES = {
+    "scoped_roles": (
+        {"user_id": NUMBER, "role_id": NUMBER, "wf_def_id": NUMBER}, ["user_id", "role_id", "wf_def_id"], [],
+    ),
+    # wf_def_id 0 grants the role for every workflow.
+    "role_mappings": (
+        {"mapping_id": NUMBER, "value": TEXT, "role_id": NUMBER, "wf_def_id": NUMBER},
+        "mapping_id", [["value", "role_id", "wf_def_id"]],
+    ),
+}
+
+TABLES = {
+    **{
+        name: ({**columns, **_NEW_COLUMNS.get(name, {})}, key, unique)
+        for name, (columns, key, unique) in _INITIAL.items()
+    },
+    **_NEW_TABLES,
+}
+
 # Tables whose key is a number that ApproV assigns.
 ID_COLUMNS = {
     "users": "user_id", "roles": "role_id", "permissions": "permission_id",
     "workflow_definitions": "wf_def_id", "workflow_instances": "instance_id",
-    "audit_trail": "audit_id",
+    "audit_trail": "audit_id", "role_mappings": "mapping_id",
 }
 
 
@@ -111,6 +132,8 @@ class Tx:
         if id_column:
             if row.get(id_column) is None:
                 row[id_column] = self._next_id(table)
+        if table == "audit_trail":
+            row["hash"] = self._chain(row)
         self._inner.insert(table, row)
         return row[id_column] if id_column else None
 
@@ -134,6 +157,13 @@ class Tx:
         else:
             self._inner.insert("counters", {"name": table, "value": value})
 
+    def _chain(self, row: dict) -> str:
+        """Extend the audit hash chain with ``row``."""
+        head = self._inner.get("settings", audit.HEAD)
+        value = audit.entry_hash(head["value"] if head else "", _plain([dict(row)])[0])
+        self.set_setting(audit.HEAD, value)
+        return value
+
     def _next_id(self, table: str) -> int:
         counter = self._inner.get("counters", table)
         value = (counter["value"] if counter else 0) + 1
@@ -142,11 +172,27 @@ class Tx:
 
 
 def _create_tables(tx) -> None:
-    for name, (columns, key, unique) in TABLES.items():
+    for name, (columns, key, unique) in _INITIAL.items():
         tx.create_table(name, columns, key, unique)
 
 
-MIGRATIONS = [("001_initial", _create_tables)]
+def _add_access_and_audit_chain(tx) -> None:
+    for table, columns in _NEW_COLUMNS.items():
+        for column, kind in columns.items():
+            tx.add_column(table, column, kind)
+    for name, (columns, key, unique) in _NEW_TABLES.items():
+        tx.create_table(name, columns, key, unique)
+    # Chain what was recorded before the chain existed.
+    wrapped = Tx(tx)
+    previous = ""
+    for row in wrapped.read(f"SELECT {', '.join(audit.FIELDS)} FROM audit_trail ORDER BY audit_id"):
+        previous = audit.entry_hash(previous, row)
+        tx.update("audit_trail", row["audit_id"], {"hash": previous})
+    if previous:
+        wrapped.set_setting(audit.HEAD, previous)
+
+
+MIGRATIONS = [("001_initial", _create_tables), ("002_access_and_audit_chain", _add_access_and_audit_chain)]
 
 
 class Database:
@@ -303,6 +349,7 @@ def new_setup_code() -> str:
 def create_user(tx: Tx, username: str, password: str, email: str = "", phone: str = "") -> int:
     return tx.insert("users", {
         "username": username, "email": email, "phone": phone, "password_hash": hash_password(password),
+        "auth_source": "local",
     })
 
 
@@ -355,7 +402,7 @@ def _warn_default_passwords(db: Database) -> None:
     weak = [
         row["username"]
         for row in db.execute_read("SELECT username, password_hash FROM users WHERE is_active = 1")
-        if verify_password(row["username"].lower(), row["password_hash"])
+        if row["password_hash"] and verify_password(row["username"].lower(), row["password_hash"])
     ]
     if weak:
         logger.warning("Change the default password for: %s", ", ".join(weak))

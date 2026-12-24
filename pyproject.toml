@@ -20,7 +20,7 @@ dependencies = [
     "python-jose[cryptography]",
     "bcrypt",
     "httpx",
-    "streamlit>=1.50",
+    "streamlit[auth]>=1.60",
     "requests",
 ]
 

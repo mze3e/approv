@@ -54,11 +54,7 @@ def show_setup(status: dict):
             st.rerun()
 
 
-def show_login(title: str):
-    """Render login form."""
-    st.title(title)
-    st.subheader("Login")
-
+def show_password_form():
     with st.form("login_form"):
         username = st.text_input("Username")
         password = st.text_input("Password", type="password")
@@ -74,6 +70,38 @@ def show_login(title: str):
                 st.error(f"Login failed: {e}")
 
 
+def show_login(title: str):
+    """Render the sign-in page."""
+    st.title(title)
+    try:
+        sso = client.auth_config()["sso"]
+    except Exception as e:
+        st.error(f"Cannot reach the ApproV server: {e}")
+        return
+    if not sso:
+        st.subheader("Login")
+        show_password_form()
+        return
+
+    signed_in = getattr(st.user, "is_logged_in", False)
+    if signed_in:
+        try:
+            data = client.sso_login(st.user.tokens["id"])
+        except Exception as e:
+            st.error(f"Sign-in failed: {e}")
+            if st.button("Sign in again"):
+                st.logout()
+        else:
+            st.session_state.token = data["access_token"]
+            st.session_state.user = data["user"]
+            st.rerun()
+    elif st.button("Sign in with your organisation account", type="primary"):
+        st.login()
+
+    with st.expander("Sign in with a local account"):
+        show_password_form()
+
+
 def show_sidebar():
     """Show user info and logout in sidebar."""
     user = st.session_state.user
@@ -84,6 +112,8 @@ def show_sidebar():
             for key in ["token", "user", "active_instance_id"]:
                 st.session_state.pop(key, None)
             client.token = None
+            if getattr(st.user, "is_logged_in", False):
+                st.logout()
             st.rerun()
 
 

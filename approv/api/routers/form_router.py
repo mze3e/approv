@@ -55,7 +55,7 @@ def get_form_spec(
     builder = FormSpecBuilder(form_config, validation_service)
     spec = builder.build_spec(
         form_data=form_data,
-        user_roles=current_user.roles,
+        user_roles=current_user.roles_for(instance["wf_def_id"]),
         current_status=instance["current_status"],
         instance_id=instance_id,
     )

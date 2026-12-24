@@ -46,6 +46,40 @@ To try sample users instead (`admin`, `requester`, `manager`, `finance`), start
 with `APPROV_SEED_DEMO=1` on empty data. Each password is the username. Never use this on a server others can
 reach.
 
+## Sign in with Microsoft Entra ID
+
+The administrator from setup stays as an emergency local account. Everyone else
+can sign in with Entra ID. In the Entra admin centre:
+
+1. **App registrations → New registration.** Single tenant. Add a **Web** redirect
+   URI: `http://localhost:8501/oauth2callback`, or your public address followed
+   by `/oauth2callback`.
+2. **Certificates & secrets → New client secret.** Copy the value.
+3. **App roles → Create app role** for each role, with a **Value** such as
+   `APPROVER` or `FINANCE`.
+4. **Enterprise applications →** your app **→ Users and groups:** give people
+   those roles. Turn on **Properties → Assignment required** so that only
+   assigned people can sign in.
+
+Then start ApproV with:
+
+```bash
+export APPROV_ENTRA_TENANT_ID=<Directory (tenant) ID>
+export APPROV_OIDC_CLIENT_ID=<Application (client) ID>
+export APPROV_OIDC_CLIENT_SECRET=<the secret value>
+export APPROV_URL=https://approv.example.com    # only if not http://localhost:8501
+approv start
+```
+
+- A role value grants the ApproV role of the same name. **User Admin → Sign-in
+  mappings** maps other values, or limits a role to one workflow.
+- Roles are replaced at every sign-in, so removing one in Entra removes the
+  access. A session lasts at most 8 hours. To cut access at once, disable the
+  account in User Admin.
+- Other OpenID Connect providers work too: set `APPROV_OIDC_METADATA_URL`
+  instead of the tenant id, and `APPROV_OIDC_ROLES_CLAIM` if roles are not in
+  `roles`.
+
 ## Settings
 
 | Variable | Meaning |
@@ -58,6 +92,8 @@ reach.
 | `APPROV_ADMIN_PASSWORD` | Create the `admin` user with this password and skip the setup screen |
 | `APPROV_SECRET_KEY` | Token signing key. If unset, one is kept in the data folder |
 | `APPROV_CORS_ORIGINS` | Browser origins allowed to call the API (none by default) |
+| `APPROV_ENTRA_TENANT_ID`, `APPROV_OIDC_CLIENT_ID`, `APPROV_OIDC_CLIENT_SECRET` | Single sign-on (above) |
+| `APPROV_URL` | The address people use, for the sign-in redirect |
 
 S3 credentials come from the usual AWS variables or profile.
 
@@ -91,11 +127,23 @@ settings `APPROV_S3_BUCKET` and `APPROV_DB_PATH` are no longer used.
 
 ## Access rules
 
-- A step with roles can be actioned by anyone holding one of them.
+- A step with roles can be actioned by anyone holding one of them, **except the
+  person who started the case**. Set `allow_self_approval: true` on the workflow
+  or a step to change that.
 - A step without roles can be actioned only by the person who started the case.
+- A role can be held for everything, or for one workflow only (**User Admin →
+  Workflow roles**). `ADMIN` is always for everything.
 - A case is visible to its starter, anyone who has acted on it, whoever can act
   next, administrators and audit reviewers.
 - `on_reject` on a step names where the Reject button leads.
+- **User Admin → Access check** shows why someone can or cannot see a case.
+
+## Audit trail
+
+Each audit entry holds a hash of itself and the entry before. `approv verify-audit`
+(or **User Admin → Audit**) reports a changed or removed entry. Someone able to
+rewrite the stored data could rebuild the chain, so note the latest hash somewhere
+else now and then if you need to prove nothing changed.
 
 ## Tests
 
