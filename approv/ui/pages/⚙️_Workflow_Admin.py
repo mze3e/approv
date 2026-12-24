@@ -1,12 +1,8 @@
 """Workflow definition administration."""
 
 import streamlit as st
-import sys
-import os
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-from client.api_client import ApprovClient
+from approv.ui.api_client import ApprovClient
 
 st.set_page_config(page_title="Workflow Admin", page_icon="⚙️", layout="wide")
 
@@ -78,7 +74,7 @@ with tab_edit:
         )
 
         col1, col2 = st.columns(2)
-        if col1.button("Save Changes", use_container_width=True):
+        if col1.button("Save Changes", width="stretch"):
             try:
                 client.update_workflow_definition(wf_def_id, {
                     "workflow_yaml": workflow_yaml,
@@ -90,7 +86,7 @@ with tab_edit:
                 st.error(f"Save failed: {e}")
 
         is_active = detail.get("is_active", True)
-        if col2.button("Deactivate" if is_active else "Activate", use_container_width=True):
+        if col2.button("Deactivate" if is_active else "Activate", width="stretch"):
             try:
                 client.update_workflow_definition(wf_def_id, {"is_active": not is_active})
                 st.success("Status updated.")
@@ -108,7 +104,7 @@ with tab_create:
         f_yaml = st.text_area("Form YAML", height=200)
         s_data = st.text_area("Seed Data JSON (optional)", height=100)
 
-        if st.form_submit_button("Create", use_container_width=True):
+        if st.form_submit_button("Create", width="stretch"):
             if not name or not wf_yaml or not f_yaml:
                 st.error("Name, Workflow YAML, and Form YAML are required.")
             else:

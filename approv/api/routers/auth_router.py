@@ -4,17 +4,17 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from api.auth import create_access_token, verify_password
-from api.dependencies import get_current_user, get_db
-from api.schemas import LoginRequest, LoginResponse, UserInfo
-from approv.db import DatabaseManager
+from approv.api.auth import create_access_token, verify_password
+from approv.api.dependencies import get_current_user, get_db
+from approv.api.schemas import LoginRequest, LoginResponse, UserInfo
+from approv.db import Database
 from approv.models import UserContext
 
 router = APIRouter()
 
 
 @router.post("/login", response_model=LoginResponse)
-def login(req: LoginRequest, db: DatabaseManager = Depends(get_db)):
+def login(req: LoginRequest, db: Database = Depends(get_db)):
     user = db.execute_read_one(
         "SELECT user_id, username, email, password_hash, is_active FROM users WHERE username = ?",
         (req.username,),
@@ -51,7 +51,7 @@ def login(req: LoginRequest, db: DatabaseManager = Depends(get_db)):
 @router.get("/me", response_model=UserInfo)
 def get_me(
     current_user: UserContext = Depends(get_current_user),
-    db: DatabaseManager = Depends(get_db),
+    db: Database = Depends(get_db),
 ):
     user = db.execute_read_one(
         "SELECT user_id, username, email FROM users WHERE user_id = ?",

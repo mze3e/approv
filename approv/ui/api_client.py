@@ -17,9 +17,23 @@ class ApprovClient:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
+    @staticmethod
+    def _check(resp) -> None:
+        """Raise with the server's explanation rather than only the status code."""
+        if resp.ok:
+            return
+        try:
+            detail = resp.json()["detail"]
+        except (ValueError, KeyError, TypeError):
+            detail = resp.text
+        raise requests.HTTPError(f"{resp.status_code}: {detail}", response=resp)
+
+    def copy_pending(self) -> bool:
+        return self._get("/health").get("unconfirmed", False)
+
     def _get(self, path: str, params: dict | None = None) -> dict | list:
         resp = requests.get(f"{self.base_url}{path}", headers=self._headers(), params=params)
-        resp.raise_for_status()
+        self._check(resp)
         return resp.json()
 
     def _post(self, path: str, json_data: dict | None = None) -> dict:
@@ -28,12 +42,23 @@ class ApprovClient:
             data = resp.json()
             if "detail" in data and isinstance(data["detail"], dict) and "validation_errors" in data["detail"]:
                 raise ValidationError(data["detail"]["validation_errors"])
-        resp.raise_for_status()
+        self._check(resp)
         return resp.json()
 
     def _put(self, path: str, json_data: dict | None = None) -> dict:
         resp = requests.put(f"{self.base_url}{path}", headers=self._headers(), json=json_data)
-        resp.raise_for_status()
+        self._check(resp)
+        return resp.json()
+
+    # --- Setup ---
+
+    def get_setup(self) -> dict:
+        return self._get("/setup")
+
+    def run_setup(self, data: dict) -> dict:
+        resp = requests.post(f"{self.base_url}/setup", json=data)
+        if not resp.ok:
+            raise RuntimeError(resp.json().get("detail", resp.text))
         return resp.json()
 
     # --- Auth ---
@@ -43,7 +68,7 @@ class ApprovClient:
             f"{self.base_url}/auth/login",
             json={"username": username, "password": password},
         )
-        resp.raise_for_status()
+        self._check(resp)
         data = resp.json()
         self.token = data["access_token"]
         return data
@@ -124,20 +149,8 @@ class ApprovClient:
 
     def export_db(self) -> bytes:
         resp = requests.get(f"{self.base_url}/admin/db/export", headers=self._headers())
-        resp.raise_for_status()
+        self._check(resp)
         return resp.content
-
-    def import_db(self, file_bytes: bytes) -> dict:
-        resp = requests.post(
-            f"{self.base_url}/admin/db/import",
-            headers={"Authorization": f"Bearer {self.token}"} if self.token else {},
-            files={"file": ("approv.db", file_bytes, "application/octet-stream")},
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    def list_backups(self) -> list:
-        return self._get("/admin/db/backups")
 
 
 class ValidationError(Exception):

@@ -167,3 +167,5 @@ cython_debug/
 approv.db*
 *.secret
 .DS_Store
+
+approv-data/

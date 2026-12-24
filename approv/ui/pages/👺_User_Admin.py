@@ -1,13 +1,9 @@
 """User and role administration."""
 
 import streamlit as st
-import sys
-import os
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-from client.api_client import ApprovClient
+from approv.ui.api_client import ApprovClient
 
 st.set_page_config(page_title="User Admin", page_icon="👺", layout="wide")
 
@@ -31,7 +27,7 @@ if "ADMIN" not in st.session_state.user.get("roles", []):
 
 st.title("👺 User & Role Administration")
 
-tab_users, tab_roles, tab_db = st.tabs(["Users", "Roles", "Database"])
+tab_users, tab_roles, tab_db = st.tabs(["Users", "Roles", "Backup"])
 
 # --- Users Tab ---
 with tab_users:
@@ -52,7 +48,7 @@ with tab_users:
                 "Email": u.get("email", ""),
                 "Roles": ", ".join(u.get("roles", [])),
             })
-        st.dataframe(pd.DataFrame(user_data), use_container_width=True)
+        st.dataframe(pd.DataFrame(user_data), width="stretch")
 
     # Add user form
     st.subheader("Add User")
@@ -64,7 +60,7 @@ with tab_users:
         role_options = {r["role_name"]: r["role_id"] for r in roles}
         selected_roles = st.multiselect("Roles", list(role_options.keys()))
 
-        if st.form_submit_button("Create User", use_container_width=True):
+        if st.form_submit_button("Create User", width="stretch"):
             if not username or not password:
                 st.error("Username and password are required.")
             else:
@@ -100,7 +96,7 @@ with tab_users:
                 default=current.get("roles", []),
             )
 
-            if st.form_submit_button("Update User", use_container_width=True):
+            if st.form_submit_button("Update User", width="stretch"):
                 try:
                     update_data = {
                         "email": new_email,
@@ -134,14 +130,14 @@ with tab_roles:
                 "Description": r.get("description", ""),
                 "Permissions": ", ".join(r.get("permissions", [])),
             })
-        st.dataframe(pd.DataFrame(role_data), use_container_width=True)
+        st.dataframe(pd.DataFrame(role_data), width="stretch")
 
     st.subheader("Add Role")
     with st.form("add_role"):
         role_name = st.text_input("Role Name")
         role_desc = st.text_input("Description")
 
-        if st.form_submit_button("Create Role", use_container_width=True):
+        if st.form_submit_button("Create Role", width="stretch"):
             if not role_name:
                 st.error("Role name is required.")
             else:
@@ -152,41 +148,28 @@ with tab_roles:
                 except Exception as e:
                     st.error(f"Failed: {e}")
 
-# --- Database Tab ---
+# --- Backup Tab ---
 with tab_db:
-    st.subheader("Database Management")
+    st.subheader("Backup")
+    st.caption("To restore a backup, stop ApproV and run `approv restore`.")
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2 = st.columns(2)
 
     with col1:
-        st.write("**Export Database**")
-        if st.button("Download DB", use_container_width=True):
+        if st.button("Prepare download", width="stretch"):
             try:
-                db_bytes = client.export_db()
                 st.download_button(
-                    "Save File",
-                    data=db_bytes,
-                    file_name="approv_export.db",
-                    mime="application/octet-stream",
+                    "Save file",
+                    data=client.export_db(),
+                    file_name="approv-backup.zip",
+                    mime="application/zip",
                 )
             except Exception as e:
                 st.error(f"Export failed: {e}")
 
     with col2:
-        st.write("**Import Database**")
-        uploaded = st.file_uploader("Upload .db file", type=["db"])
-        if uploaded and st.button("Import", use_container_width=True):
+        if st.button("Back up now", width="stretch"):
             try:
-                client.import_db(uploaded.read())
-                st.success("Database imported.")
-            except Exception as e:
-                st.error(f"Import failed: {e}")
-
-    with col3:
-        st.write("**S3 Backup**")
-        if st.button("Backup Now", use_container_width=True):
-            try:
-                result = client.backup_db()
-                st.success(f"Backup complete: {result.get('key', '')}")
+                st.success(client.backup_db()["message"])
             except Exception as e:
                 st.error(f"Backup failed: {e}")

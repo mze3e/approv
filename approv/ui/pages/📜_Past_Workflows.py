@@ -1,14 +1,10 @@
 """Historical workflows the user participated in or started."""
 
 import streamlit as st
-import sys
-import os
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-from client.api_client import ApprovClient
-from client.form_renderer import render_form, render_audit_trail
+from approv.ui.api_client import ApprovClient
+from approv.ui.form_renderer import render_form, render_audit_trail
 
 st.set_page_config(page_title="Past Workflows", page_icon="📜", layout="wide")
 
@@ -38,7 +34,7 @@ if not workflows:
 else:
     df = pd.DataFrame(workflows)
     display_cols = [c for c in ["instance_id", "wf_def_name", "current_status", "started_by", "created_at", "completed_at"] if c in df.columns]
-    st.dataframe(df[display_cols], use_container_width=True)
+    st.dataframe(df[display_cols], width="stretch")
 
     # View details
     st.subheader("View Details")

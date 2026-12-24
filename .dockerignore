@@ -1,0 +1,8 @@
+.git
+.venv
+venv
+approv-data
+*.db
+*.secret
+__pycache__
+tests

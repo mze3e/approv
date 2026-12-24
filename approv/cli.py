@@ -1,0 +1,215 @@
+"""The ``approv`` command."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+import click
+
+from approv import settings
+
+UI = Path(__file__).resolve().parent / "ui" / "Home.py"
+
+
+@click.group()
+def cli():
+    """ApproV: workflow approvals."""
+
+
+def _data_option(command):
+    return click.option(
+        "--data", type=click.Path(file_okay=False), help="Data folder (default ./approv-data)."
+    )(command)
+
+
+def _use(data: str | None) -> None:
+    if data:
+        os.environ["APPROV_DATA"] = data
+
+
+@cli.command()
+@click.option("--host", default="127.0.0.1", show_default=True, help="Address the web page listens on.")
+@click.option("--port", default=8501, show_default=True, help="Port of the web page.")
+@click.option("--api-host", default="127.0.0.1", show_default=True, help="Address the API listens on.")
+@click.option("--api-port", default=8000, show_default=True, help="Port of the API.")
+@_data_option
+def start(host, port, api_host, api_port, data):
+    """Run the API and the web page until stopped."""
+    _use(data)
+    api_url = local_url(api_host, api_port)
+    # One API process: it is the only writer of the data.
+    api = [sys.executable, "-m", "uvicorn", "approv.api.main:app", "--host", api_host, "--port", str(api_port)]
+    ui = [
+        sys.executable, "-m", "streamlit", "run", str(UI),
+        "--server.address", host, "--server.port", str(port),
+        "--server.headless", "true", "--browser.gatherUsageStats", "false",
+    ]
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    processes = [subprocess.Popen(api)]
+    code = 0
+    try:
+        _wait_for(f"{api_url}/health", processes[0])
+        processes.append(subprocess.Popen(ui, env={**os.environ, "APPROV_API_URL": api_url}))
+        shown = "localhost" if host in ("127.0.0.1", "0.0.0.0") else host
+        click.echo(f"\nApproV is running at http://{shown}:{port}  (Ctrl+C to stop)\n")
+        while all(p.poll() is None for p in processes):
+            time.sleep(0.5)
+        code = 1
+        click.echo("A part of ApproV stopped; stopping the rest.", err=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # The page first, so nothing calls the API while it saves and closes.
+        for process in reversed(processes):
+            _stop(process)
+    sys.exit(code)
+
+
+def local_url(host: str, port: int) -> str:
+    """Where this machine reaches a server listening on ``host``."""
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+def _wait_for(url: str, process: subprocess.Popen, seconds: float = 120) -> None:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise click.ClickException("The API did not start; see the messages above")
+        try:
+            with urllib.request.urlopen(url, timeout=2):
+                return
+        except OSError:
+            time.sleep(0.3)
+    raise click.ClickException("The API did not answer in time")
+
+
+def _stop(process: subprocess.Popen) -> None:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+
+
+def _fail_cleanly(action):
+    from flashduck import FlashDuckError
+
+    try:
+        return action()
+    except (FlashDuckError, ValueError, OSError) as e:
+        raise click.ClickException(str(e))
+
+
+@cli.command("import-sqlite")
+@click.argument("database", type=click.Path(exists=True, dir_okay=False))
+@_data_option
+def import_sqlite(database, data):
+    """Copy an approv.db from an earlier version into a new data folder. Stop ApproV first."""
+    _use(data)
+
+    def run():
+        from approv.db import db_manager
+        from approv.migrate import import_sqlite, read_sqlite
+
+        read_sqlite(database)  # refuse a bad file before creating anything
+        db_manager.open()
+        try:
+            return import_sqlite(db_manager, database)
+        finally:
+            db_manager.close()
+
+    for table, count in _fail_cleanly(run).items():
+        click.echo(f"{count:>6}  {table}")
+
+
+@cli.command()
+@click.argument("destination")
+@_data_option
+def backup(destination, data):
+    """Copy the data to DESTINATION (folder or s3://). Stop ApproV first."""
+    _use(data)
+
+    def run():
+        from approv.db import db_manager
+
+        if not (settings.data_dir() / "catalog.sqlite").exists():
+            raise ValueError(f"No ApproV data in {settings.data_dir()}")
+        db_manager.open()
+        try:
+            return db_manager.backup(destination)
+        finally:
+            db_manager.close()
+
+    click.echo(f"Backup {_fail_cleanly(run)} written to {destination}")
+
+
+@cli.command()
+@click.argument("source")
+@click.option("--copy", type=int, help="An older copy number.")
+@click.option("--remote", help="Where to copy the restored data from now on [default: APPROV_REMOTE].")
+@_data_option
+def restore(source, copy, remote, data):
+    """Rebuild an empty data folder from SOURCE: a backup folder, .zip or s3:// URL."""
+    _use(data)
+
+    def run():
+        from flashduck import Store
+
+        endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
+        target = remote or os.environ.get("APPROV_REMOTE") or None
+
+        def rebuild(origin):
+            path = Store.restore(
+                settings.data_dir(), origin, copy=copy, remote=target, endpoint_url=endpoint
+            )
+            if target is None:
+                # FlashDuck would otherwise keep writing to the backup it came from.
+                (path / "flashduck.json").write_text(json.dumps({"remote": None, "endpoint_url": endpoint}))
+            return path
+
+        if not source.lower().endswith(".zip"):
+            return rebuild(source)
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(source) as archive:
+                archive.extractall(tmp)
+            return rebuild(tmp)
+
+    click.echo(f"Restored into {_fail_cleanly(run)}")
+    if not (remote or os.environ.get("APPROV_REMOTE")):
+        click.echo("Data is now only on this server. Set APPROV_REMOTE to copy it elsewhere.")
+
+
+@cli.command()
+@click.argument("query")
+@_data_option
+def sql(query, data):
+    """Run one SELECT against the data. Works while ApproV is running."""
+    _use(data)
+
+    def run():
+        from flashduck import Store
+
+        with Store.open(settings.data_dir(), read_only=True) as store:
+            return store.query_df(query)
+
+    frame = _fail_cleanly(run)
+    click.echo(frame.to_string(index=False) if len(frame) else "No rows")
+
+
+if __name__ == "__main__":
+    cli()

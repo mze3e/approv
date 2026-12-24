@@ -1,13 +1,9 @@
 """Pending workflow items for the logged-in user."""
 
 import streamlit as st
-import sys
-import os
 import pandas as pd
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-from client.api_client import ApprovClient
+from approv.ui.api_client import ApprovClient
 
 st.set_page_config(page_title="Pending Items", page_icon="📋", layout="wide")
 
@@ -38,10 +34,10 @@ else:
             col3.write(f"Role: `{task.get('assigned_role', 'N/A')}`")
             if col4.button("Open", key=f"open_{task['instance_id']}"):
                 st.session_state.active_instance_id = task["instance_id"]
-                st.switch_page("🏠_Home.py")
+                st.switch_page("Home.py")
 
     st.divider()
     st.subheader("Summary")
     df = pd.DataFrame(tasks)
     display_cols = [c for c in ["instance_id", "wf_def_name", "current_status", "assigned_role", "updated_at"] if c in df.columns]
-    st.dataframe(df[display_cols], use_container_width=True)
+    st.dataframe(df[display_cols], width="stretch")

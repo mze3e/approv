@@ -5,21 +5,21 @@ from __future__ import annotations
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from api.auth import verify_token
+from approv.api.auth import verify_token
 from approv.access import ADMIN_ROLE
-from approv.db import DatabaseManager, db_manager
+from approv.db import Database, db_manager
 from approv.models import UserContext
 
 security = HTTPBearer()
 
 
-def get_db() -> DatabaseManager:
+def get_db() -> Database:
     return db_manager
 
 
 def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: DatabaseManager = Depends(get_db),
+    db: Database = Depends(get_db),
 ) -> UserContext:
     """Verify the token, then read the account and roles from the database.
 

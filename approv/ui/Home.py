@@ -1,14 +1,10 @@
 """ApproV - Home page: Login + Workflow interaction."""
 
 import streamlit as st
-import sys
 import os
 
-# Add parent dir to path so imports work
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from client.api_client import ApprovClient, ValidationError
-from client.form_renderer import render_form, render_audit_trail
+from approv.ui.api_client import ApprovClient, ValidationError
+from approv.ui.form_renderer import render_form, render_audit_trail
 
 st.set_page_config(page_title="ApproV", page_icon="🏠", layout="wide")
 
@@ -21,15 +17,52 @@ if "api_client" not in st.session_state:
 client: ApprovClient = st.session_state.api_client
 
 
-def show_login():
+def show_setup(status: dict):
+    """First run: name the organisation and create the administrator."""
+    st.title("Set up ApproV")
+    st.write("The setup code is printed in the window where ApproV was started.")
+
+    with st.form("setup_form"):
+        code = st.text_input("Setup code")
+        organisation = st.text_input("Organisation name")
+        if status.get("storage"):
+            st.caption(f"Data is copied to {status['storage']}")
+            storage = ""
+        else:
+            storage = st.text_input(
+                "Copy data to (optional)",
+                placeholder="s3://bucket/approv",
+                help="An S3 location or a folder. Leave empty to keep data only on this server.",
+            )
+        username = st.text_input("Administrator username", value="admin")
+        password = st.text_input("Password", type="password")
+        again = st.text_input("Password again", type="password")
+
+        if st.form_submit_button("Finish setup", width="stretch"):
+            if password != again:
+                st.error("The passwords differ.")
+                return
+            try:
+                client.run_setup({
+                    "code": code, "organisation": organisation, "username": username,
+                    "password": password, "storage": storage or None,
+                })
+            except Exception as e:
+                st.error(str(e))
+                return
+            st.success("Setup is done. Sign in.")
+            st.rerun()
+
+
+def show_login(title: str):
     """Render login form."""
-    st.title("ApproV")
+    st.title(title)
     st.subheader("Login")
 
     with st.form("login_form"):
         username = st.text_input("Username")
         password = st.text_input("Password", type="password")
-        submitted = st.form_submit_button("Login", use_container_width=True)
+        submitted = st.form_submit_button("Login", width="stretch")
 
         if submitted:
             try:
@@ -58,6 +91,16 @@ def show_home():
     """Main workflow interaction page."""
     show_sidebar()
     st.title("ApproV")
+    try:
+        if client.copy_pending():
+            st.warning(
+                "Recent changes are saved on the server but not yet copied to storage. "
+                "Do not repeat them; this clears once the copy succeeds."
+            )
+    except Exception:
+        pass
+    if "action_error" in st.session_state:
+        st.error(st.session_state.pop("action_error"))
 
     # Start new workflow section
     st.subheader("Start New Workflow")
@@ -124,7 +167,9 @@ def show_home():
                 st.session_state.validation_errors = e.errors
                 st.rerun()
             except Exception as e:
-                st.error(f"Action failed: {e}")
+                # Kept across the rerun so the page shows the current state with the reason.
+                st.session_state.action_error = f"Action failed: {e}"
+                st.rerun()
 
         # Show audit trail below form
         st.divider()
@@ -138,7 +183,15 @@ def show_home():
 
 # Main flow
 if "token" not in st.session_state or not st.session_state.token:
-    show_login()
+    try:
+        status = client.get_setup()
+    except Exception as e:
+        st.error(f"Cannot reach the ApproV server: {e}")
+        st.stop()
+    if status["needed"]:
+        show_setup(status)
+    else:
+        show_login(status.get("organisation") or "ApproV")
 else:
     client.token = st.session_state.token
     show_home()
