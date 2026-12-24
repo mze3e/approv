@@ -1,7 +1,7 @@
 # Workflow author guide
 
 For whoever turns a process into a workflow. The step types, form fields and
-expression rules are listed in the [README](../README.md#writing-workflows);
+expression rules are listed in the [workflow reference](workflows.md);
 this is how to get from a process to a working one.
 
 ## Build one

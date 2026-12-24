@@ -1,7 +1,7 @@
 # Administrator guide
 
 For whoever installs ApproV and looks after it. Installation, settings, single
-sign-on and backups are in the [README](../README.md); this is the order to do
+sign-on and backups are in the [other pages](index.md); this is the order to do
 things in and what to watch.
 
 ## Before people use it
@@ -14,7 +14,7 @@ things in and what to watch.
    backup lets you go back before it.
 4. Set `SMTP_HOST` and the other mail settings, or nobody is told that a task
    is waiting.
-5. Set up [single sign-on](../README.md#sign-in-with-microsoft-entra-id), and
+5. Set up [single sign-on](sso.md), and
    keep the setup administrator's password somewhere safe.
 6. On **Health**, run a backup and **Test restoring it**.
 
@@ -49,7 +49,7 @@ Once a month, restore a backup on another machine or run
 3. Start it. The data is changed to the new shape on the first start.
 
 People sign in again after upgrading to 2.0. From 1.x, also read
-[Upgrading from 1.x](../README.md#upgrading-from-1x). To go back, restore the
+[Upgrading from 1.x](data.md#upgrading-from-1x). To go back, restore the
 backup from step 1 into an empty folder and run the old version.
 
 ## How much it can take

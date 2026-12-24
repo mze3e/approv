@@ -10,7 +10,6 @@ upgraded with ``approv import-sqlite``; later ones are opened in place.
 from __future__ import annotations
 
 import io
-import json
 import os
 import subprocess
 import sys

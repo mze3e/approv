@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from approv import throttle
 from approv.api.main import app
-from approv.db import db_manager
 
 
 @pytest.fixture(autouse=True)
