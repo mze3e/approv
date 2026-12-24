@@ -6,6 +6,7 @@ converted when read (``approv convert`` prints the result).
 
 from __future__ import annotations
 
+import json
 import re
 
 import yaml
@@ -99,16 +100,43 @@ def _check_agent_fields(config: dict, form: dict) -> None:
         if unknown:
             raise DefinitionError(f"Step '{name}' names fields the form does not have: {unknown}")
         written |= set(agents.outputs(step))
+    written = _derived(config["steps"], written)
     for name, step in config["steps"].items():
         # Otherwise a document could tell the agent where to send the case.
         sent_to = []
         if step["type"] in ("email", "sms"):
-            sent_to = [str(step.get("to") or ""), "{%s}" % step.get("to_field", "")]
+            # As services._recipient chooses it.
+            default = "email" if step["type"] == "email" else "phone"
+            sent_to = [str(step["to"])] if step.get("to") else ["{%s}" % step.get("to_field", default)]
         elif step["type"] == "http":
             sent_to = [str(step.get("url") or "")]
         used = sorted(f for f in written if any(re.search(r"\{%s\b" % f, v) for v in sent_to))
         if used:
             raise DefinitionError(f"Step '{name}' takes its address from a field an agent fills in: {used}")
+        if step["type"] == "subworkflow" and _mentions(step.get("input"), written):
+            # The other workflow might send something to it.
+            raise DefinitionError(
+                f"Step '{name}' passes on a field an agent fills in, so that workflow cannot be checked here")
+
+
+def _mentions(value, fields: set[str]) -> bool:
+    text = json.dumps(value, default=str)
+    return any(re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(f), text) for f in fields)
+
+
+def _derived(steps: dict, written: set[str]) -> set[str]:
+    """``written`` and every field a later step computes from one of them."""
+    found = set(written)
+    while True:
+        before = len(found)
+        for step in steps.values():
+            if step["type"] == "set":
+                found |= {k for k, v in (step.get("values") or {}).items() if _mentions(v, found)}
+            elif step["type"] == "http" and step.get("save_as"):
+                if _mentions([step.get("body"), step.get("url")], found):
+                    found.add(step["save_as"])
+        if len(found) == before:
+            return found
 
 
 # --- Checking ---
@@ -128,10 +156,16 @@ def check(config: dict) -> None:
     _routes(start["next"], steps, "start", in_branch=False)
     branch_steps = _branch_steps(steps)
     for name, step in steps.items():
-        if name in (END, JOIN) or not isinstance(name, str) or "," in name or name.endswith(REVIEW):
+        if name in (END, JOIN) or not isinstance(name, str) or "," in name or _is_taken(name, steps):
             raise DefinitionError(f"'{name}' cannot be used as a step name")
         _check_step(name, step, steps, name in branch_steps)
     _check_joins(start["next"], steps)
+
+
+def _is_taken(name: str, steps: dict) -> bool:
+    """Whether an agent step's review task needs this name."""
+    owner = steps.get(name[:-len(REVIEW)]) if name.endswith(REVIEW) else None
+    return isinstance(owner, dict) and owner.get("type") == "agent"
 
 
 def route(routes, data: dict) -> tuple[str, str | None]:

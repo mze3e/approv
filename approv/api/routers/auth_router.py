@@ -17,7 +17,7 @@ router = APIRouter()
 @router.post("/login", response_model=LoginResponse)
 def login(req: LoginRequest, db: Database = Depends(get_db)):
     user = db.execute_read_one(
-        "SELECT user_id, username, email, password_hash, is_active FROM users "
+        "SELECT user_id, username, email, password_hash, is_active, auth_source FROM users "
         "WHERE username = ? AND COALESCE(auth_source, 'local') IN ('local', 'agent')",
         (req.username,),
     )
@@ -46,6 +46,7 @@ def login(req: LoginRequest, db: Database = Depends(get_db)):
             username=user["username"],
             email=user.get("email"),
             roles=role_names,
+            auth_source=user["auth_source"] or "local",
         ),
     )
 

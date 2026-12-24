@@ -98,42 +98,71 @@ def _run(db: Database, job_id: int) -> None:
         Case(tx, job["instance_id"]).job_succeeded(job, result, note)
 
 
+def _attached(read, instance_id: int) -> list[dict]:
+    return read(
+        "SELECT name, size, sha256 FROM attachments WHERE instance_id = ? AND removed_at IS NULL "
+        "ORDER BY attachment_id", (instance_id,),
+    )
+
+
+def _load_for_agent(db: Database, rows: list[dict]) -> list[tuple[str, bytes | None]]:
+    """Load only the files an agent can take; the rest are named without content."""
+    found, taken, size = [], 0, 0
+    for row in rows:
+        fits = (agents.readable(row["name"]) and taken < agents.MAX_FILES
+                and size + row["size"] <= agents.MAX_FILE_BYTES)
+        if fits:
+            taken, size = taken + 1, size + row["size"]
+        found.append((row["name"], files.load(db.path, row["sha256"], db.store.remote) if fits else None))
+    return found
+
+
 def _run_agent(db: Database, job: dict, step: dict, data: dict) -> None:
     job_id = job["job_id"]
-    attached = []
-    if step.get("attachments"):
-        try:
-            for row in db.execute_read(
-                "SELECT name, sha256 FROM attachments WHERE instance_id = ? AND removed_at IS NULL "
-                "ORDER BY attachment_id", (job["instance_id"],),
-            ):
-                attached.append((row["name"], files.load(db.path, row["sha256"], db.store.remote)))
-        except OSError:
-            _fail(db, job_id, "An attached file could not be read")
-            return
+    rows = []
+    try:
+        if step.get("attachments"):
+            rows = _attached(db.execute_read, job["instance_id"])
+        attached = _load_for_agent(db, rows)
+    except OSError:
+        _fail(db, job_id, "An attached file could not be read")
+        return
+    result = failure = None
     try:
         result = agents.run(step, data, attached)
-    except ai.Refused as e:
-        result, refused = None, e
     except ai.AIError as e:
-        _fail(db, job_id, str(e))
-        return
+        failure = e
     with db.transaction() as tx:
-        # Cancelled meanwhile, perhaps because the case's data was removed.
+        reply = result["reply"] if result else failure.reply
+        # Cancelled meanwhile, perhaps because the case's data was removed: keep only what it cost.
         if tx.get("jobs", job_id)["status"] != "running":
+            if reply:
+                _record_run(tx, job, reply)
             return
-        tx.update("jobs", job_id, {"status": "done", "last_error": ""})
-        case = Case(tx, job["instance_id"])
-        if result is None:
-            _record_run(tx, job, refused.reply, note=str(refused))
-            case.agent_finished(job, {}, str(refused))
+        if failure:
+            refused = isinstance(failure, ai.Refused)
+            if reply or refused:
+                _record_run(tx, job, reply, {"inputs": failure.inputs or {}}, note=str(failure))
+            if refused:
+                tx.update("jobs", job_id, {"status": "done", "last_error": ""})
+                Case(tx, job["instance_id"]).agent_finished(job, {}, str(failure))
+                return
+        else:
+            tx.update("jobs", job_id, {"status": "done", "last_error": ""})
+            case = Case(tx, job["instance_id"])
+            sure = result["confidence"] >= step.get("confidence", agents.CONFIDENCE)
+            _record_run(tx, job, reply, result, note=result["reason"])
+            note = f"{reply.model}, confidence {result['confidence']:.2f}. {result['reason']}"
+            sent = result["inputs"]["fields"]
+            changed = any(case.data.get(name) != value for name, value in sent.items()) or (
+                step.get("attachments") and _attached(tx.read, job["instance_id"]) != rows)
+            if changed:
+                sure, note = False, f"The request changed while the agent was working. {note}"
+            # A value the agent did not find leaves what is there alone.
+            values = {k: v for k, v in result["values"].items() if v is not None}
+            case.agent_finished(job, values, note[:1000], sure)
             return
-        sure = result["confidence"] >= step.get("confidence", agents.CONFIDENCE)
-        _record_run(tx, job, result["reply"], result, note=result["reason"])
-        note = f"{result['reply'].model}, confidence {result['confidence']:.2f}. {result['reason']}"
-        # A value the agent did not find leaves what is there alone.
-        values = {k: v for k, v in result["values"].items() if v is not None}
-        case.agent_finished(job, values, note[:1000], sure)
+    _fail(db, job_id, str(failure))
 
 
 def _record_run(tx, job: dict, reply, result: dict | None = None, note: str = "") -> None:
@@ -141,9 +170,9 @@ def _record_run(tx, job: dict, reply, result: dict | None = None, note: str = ""
     cost = reply.cost_usd if reply else None
     tx.insert("agent_runs", {
         "instance_id": job["instance_id"], "step": job["step"], "model": reply.model if reply else "",
-        "inputs_json": json.dumps(result["inputs"] if result else {}),
-        "outputs_json": json.dumps(result["values"] if result else {}),
-        "confidence_pct": round(result["confidence"] * 100) if result else 0, "reason": note,
+        "inputs_json": json.dumps((result or {}).get("inputs", {})),
+        "outputs_json": json.dumps((result or {}).get("values", {})),
+        "confidence_pct": round((result or {}).get("confidence", 0) * 100), "reason": note,
         "input_tokens": reply.input_tokens if reply else 0,
         "output_tokens": reply.output_tokens if reply else 0,
         "cost_microusd": None if cost is None else round(cost * 1_000_000),
@@ -169,7 +198,9 @@ def _record_failure(db: Database, job_id: int, error: str, follow_on_error: bool
             tx.update("jobs", job_id, {"status": "pending", "run_at": now() + delay, "last_error": error})
             return
         tx.update("jobs", job_id, {"status": "failed", "last_error": error})
-        if follow_on_error and job["kind"] in ("email", "sms", "http", "agent") and Case(tx, job["instance_id"]).job_gave_up(job, error):
+        if not follow_on_error or job["kind"] not in ("email", "sms", "http", "agent"):
+            return
+        if Case(tx, job["instance_id"]).job_gave_up(job, error):
             tx.update("jobs", job_id, {"status": "skipped"})
 
 

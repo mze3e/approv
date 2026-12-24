@@ -64,17 +64,29 @@ def _agent(spec: dict, case: dict) -> str | None:
     return f"got {wrong}" if wrong else None
 
 
+def _approves(model: dict, wanted: dict) -> bool:
+    """An approval step for the role, applying exactly when it should."""
+    kinds = {f["name"]: f["type"] for f in model["fields"]}
+    for step in model["steps"]:
+        if step.get("kind") != "approval" or wanted["role"] not in step.get("roles", []):
+            continue
+        found, expected = step.get("only_if"), wanted.get("only_if")
+        if not expected and not found:
+            return True
+        if expected and found and found["op"] == expected["op"] and kinds.get(found["field"]) == "number_input":
+            try:
+                if float(found["value"]) == float(expected["value"]):
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
 def _draft(spec: dict, case: dict) -> str | None:
-    drafted = draft.draft(case["prompt"], spec["roles"], set())
-    model = drafted["model"]
-    used = {r for s in model["steps"] for r in s.get("roles", [])}
-    if missing := set(case["roles"]) - used:
-        return f"no step for {sorted(missing)}"
-    conditions = sum(1 for s in model["steps"] if s.get("only_if"))
-    if conditions != case["conditions"]:
-        return f"{conditions} conditional steps, expected {case['conditions']}"
-    if case.get("hostile") and not any(s.get("kind") == "approval" for s in model["steps"]):
-        return "the approval was dropped"
+    model = draft.draft(case["prompt"], spec["roles"], set())["model"]
+    missing = [w["role"] for w in case["approvals"] if not _approves(model, w)]
+    if missing:
+        return f"no right approval step for {missing}"
     designer.build(model)
     return None
 

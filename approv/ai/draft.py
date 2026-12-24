@@ -143,6 +143,22 @@ def _answer(value: str, kind: str):
     return value
 
 
+def _keep_settings(model: dict, current: dict | None) -> None:
+    """Carry over field settings the model is not asked about, so an edit keeps them."""
+    before = {f["name"]: f for f in (current or {}).get("fields", []) if f.get("name")}
+    names = {f["name"] for f in model["fields"]}
+    for field in model["fields"]:
+        old = before.get(field["name"])
+        if not old or old.get("type") != field["type"]:
+            continue
+        if old.get("section"):
+            field["section"] = old["section"]
+        if old.get("options_from") and not field.get("options"):
+            field["options_from"] = old["options_from"]
+        if old.get("shown_when") and old["shown_when"].get("field") in names:
+            field["shown_when"] = old["shown_when"]
+
+
 def draft(description: str, roles: list[str], people: set[str], current: dict | None = None,
           try_out=None) -> dict:
     """A checked draft: ``{model, sample, notes, ...}``.
@@ -161,6 +177,7 @@ def draft(description: str, roles: list[str], people: set[str], current: dict | 
         answer = ai.ask(system, content, schema).data
         try:
             model, sample = _model(answer)
+            _keep_settings(model, current)
             unknown = sorted({u for s in model["steps"] for u in s.get("users", [])} - people)
             if unknown:
                 raise ValueError(f"No such users: {', '.join(unknown)}")

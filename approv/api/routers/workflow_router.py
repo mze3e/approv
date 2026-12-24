@@ -267,6 +267,19 @@ def add_comment(
     return {"message": "Added"}
 
 
+def _check_agent_may_change(db: Database, instance: dict, user: UserContext) -> None:
+    """Files are evidence: an agent changes them only where it may act."""
+    if not user.is_agent:
+        return
+    tasks = actionable_tasks(db.execute_read, instance, user)
+    if tasks:
+        with db.transaction() as tx:
+            steps = Case(tx, instance["instance_id"]).config["steps"]
+        if any(agent_may_act(steps[t["step"]], instance["started_by"], user) for t in tasks):
+            return
+    raise HTTPException(status_code=403, detail="A person has to act on this step")
+
+
 def _max_bytes() -> int:
     return int(float(os.environ.get("APPROV_MAX_UPLOAD_MB", "10")) * 1024 * 1024)
 
@@ -311,6 +324,7 @@ def add_attachment(
     instance = _load_viewable(db, instance_id, current_user)
     if instance["completed_at"]:
         raise HTTPException(status_code=409, detail="Workflow is already completed")
+    _check_agent_may_change(db, instance, current_user)
     if file is None:
         raise HTTPException(status_code=422, detail="Choose a file")
     limit = _max_bytes()
@@ -379,6 +393,7 @@ def remove_attachment(
 ):
     """Take a file off a running case. The audit trail keeps its name and checksum."""
     instance = _load_viewable(db, instance_id, current_user)
+    _check_agent_may_change(db, instance, current_user)
     row = _attachment(db, instance_id, attachment_id)
     if instance["completed_at"]:
         raise HTTPException(status_code=409, detail="Workflow is already completed")

@@ -95,7 +95,7 @@ def build(session: Session):
             "task_id": form["task_id"], "actions": [a["key"] for a in form["actions"]],
             "fields_you_may_change": [
                 {"name": f["name"], "title": f["title"], "type": f["type"], "options": f["options"],
-                 "required": f["required"]}
+                 "required": f["required"], "columns": f.get("columns")}
                 for f in form["fields"] if form["actions"] and not f["disabled"]
             ],
             "attachments": [a["name"] for a in session.call("get_attachments", case_id)],

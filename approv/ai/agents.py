@@ -63,6 +63,10 @@ def outputs(step: dict) -> dict[str, dict]:
     return {step["save_as"]: {"type": "text"}}
 
 
+def readable(name: str) -> bool:
+    return PurePath(name).suffix.lower() in (".pdf", *IMAGES, *TEXT_FILES)
+
+
 def check(name: str, step: dict) -> None:
     """Refuse a badly described agent step. Raises ``ValueError``."""
     where = f"Step '{name}'"
@@ -79,7 +83,14 @@ def check(name: str, step: dict) -> None:
             raise ValueError(f"{where} needs 'choices' as a list of texts")
     if step["mode"] == "extract" and not isinstance(step["output"], dict):
         raise ValueError(f"{where} needs 'output' as a mapping of field to type")
+    if step["mode"] == "extract":
+        if not all(spec is None or isinstance(spec, (str, dict)) for spec in step["output"].values()):
+            raise ValueError(f"{where}: each output is a type, or a mapping with 'type'")
+    elif not isinstance(step["save_as"], str):
+        raise ValueError(f"{where} needs 'save_as' to be one field name")
     for field, spec in outputs(step).items():
+        if spec.get("choices") is not None and not isinstance(spec["choices"], list):
+            raise ValueError(f"{where}: '{field}' needs its choices as a list")
         if not str(field).isidentifier() or field in ("status", "action", "comments"):
             raise ValueError(f"{where} cannot write the field '{field}'")
         if spec["type"] not in OUTPUT_TYPES:
@@ -146,8 +157,10 @@ def _attachment(name: str, content: bytes) -> list[dict] | None:
     return None
 
 
-def run(step: dict, data: dict, files: list[tuple[str, bytes]]) -> dict:
+def run(step: dict, data: dict, files: list[tuple[str, bytes | None]]) -> dict:
     """Ask the model. Returns what was sent, what came back and whether it is sure.
+
+    A file without content is one too big or too many to read.
 
     Raises :class:`approv.ai.AIError`.
     """
@@ -155,21 +168,28 @@ def run(step: dict, data: dict, files: list[tuple[str, bytes]]) -> dict:
     fields = {name: data.get(name) for name in step.get("input", [])}
     # JSON, so an answer cannot pose as part of the message around it.
     content = [ai.text("Fields of the request:\n" + json.dumps(fields, ensure_ascii=False))]
-    read, skipped, size = [], [], 0
+    read, skipped, cut, size = [], [], [], 0
     for name, body in files:
         blocks = None
-        if len(read) < MAX_FILES and size + len(body) <= MAX_FILE_BYTES:
+        if body is not None and len(read) < MAX_FILES and size + len(body) <= MAX_FILE_BYTES:
             blocks = _attachment(name, body)
         if blocks is None:
             skipped.append(name)
             continue
         read.append(name)
+        if PurePath(name).suffix.lower() in TEXT_FILES and len(body.decode("utf-8", "replace")) > MAX_TEXT_FILE:
+            cut.append(name)
         size += len(body)
         content += blocks
     if skipped:
         content.append(ai.text("These attached files could not be read: " + json.dumps(skipped)))
     system = SYSTEM.format(task=TASKS[step["mode"]], instructions=step["instructions"])
-    reply = ai.ask(system, content, _schema(wanted))
+    inputs = {"fields": fields, "files": read, "files_not_read": skipped, "files_cut_short": cut}
+    try:
+        reply = ai.ask(system, content, _schema(wanted))
+    except ai.AIError as e:
+        e.inputs = inputs
+        raise
 
     given = reply.data.get("values") if isinstance(reply.data, dict) else None
     given = given if isinstance(given, dict) else {}
@@ -178,10 +198,10 @@ def run(step: dict, data: dict, files: list[tuple[str, bytes]]) -> dict:
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
         confidence = 0.0
     # A value that is missing, or that rests on a file nobody read, needs a person.
-    if any(v is None for v in values.values()) or skipped:
+    if any(v is None for v in values.values()) or skipped or cut:
         confidence = 0.0
     return {
-        "inputs": {"fields": fields, "files": read, "files_not_read": skipped},
+        "inputs": inputs,
         "values": values, "confidence": confidence, "reason": str(reply.data.get("reason") or "")[:MAX_TEXT],
         "reply": reply,
     }

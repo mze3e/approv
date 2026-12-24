@@ -137,7 +137,8 @@ def test_an_agent_fills_in_and_a_person_confirms(world):  # noqa: F811
     assert world.case(case)["form_data"]["amount"] == 120.0
     [run] = runs(world, case)
     assert run["model"] == "claude-opus-5-6" and run["confidence"] == 0.95
-    assert run["inputs"] == {"fields": {"notes": "Paper and toner"}, "files": [], "files_not_read": []}
+    assert run["inputs"] == {
+        "fields": {"notes": "Paper and toner"}, "files": [], "files_not_read": [], "files_cut_short": []}
     assert run["outputs"]["supplier"] == "ACME"
     assert run["cost_usd"] == pytest.approx((1000 * 4 + 200 * 20) / 1e6)
     [entry] = [e for e in world.case(case)["audit_trail"] if e["action"] == "Agent filled in"]
@@ -503,11 +504,13 @@ def oracle(content) -> dict:
             return {"sql": case["sql"], "explanation": "ok"}
     for case in cases["draft"]["cases"]:
         if case["prompt"] in sent:
-            roles = case["roles"]
-            condition = {"field": "Price", "op": "is more than", "value": "5000"}
-            steps = [{**drafted()["steps"][0], "title": f"Step {i}", "roles": [role], "may_change": [],
-                      "only_if": condition if i < case["conditions"] else None}
-                     for i, role in enumerate(roles[::-1])]
+            steps = []
+            for i, wanted in enumerate(case["approvals"]):
+                condition = wanted.get("only_if")
+                if condition:
+                    condition = {"field": "Price", "op": condition["op"], "value": str(condition["value"])}
+                steps.append({**drafted()["steps"][0], "title": f"Step {i}", "roles": [wanted["role"]],
+                              "may_change": [], "only_if": condition})
             return drafted(steps=steps)
     raise AssertionError("Unknown case")
 
@@ -573,3 +576,123 @@ def test_ai_can_be_switched_off(monkeypatch):
     assert ai.available()
     monkeypatch.setenv("APPROV_AI", "off")
     assert not ai.available()
+
+
+# --- From review ---
+
+
+def test_usage_is_recorded_for_answers_that_cannot_be_used(world):  # noqa: F811
+    paid = ai.Reply({}, "claude-opus-5-6", 500, 100)
+    script(ai.AIError("cut short", paid), read())
+    case = submit(world)
+    for _ in range(3):
+        run_jobs(days=1)
+    first, second = runs(world, case)
+    assert first["input_tokens"] == 500 and first["outputs"] == {} and first["cost_usd"] > 0
+    assert first["inputs"]["fields"] == {"notes": "Paper and toner"}
+    assert second["outputs"]["supplier"] == "ACME"
+
+
+def test_a_cancelled_case_keeps_only_what_the_call_cost(world):  # noqa: F811
+    def cancel(content):
+        world.post("requester", f"/workflows/{case}/cancel")
+        return read()
+
+    script(cancel)
+    case = submit(world)
+    run_jobs()
+    [run] = runs(world, case)
+    assert run["inputs"] == {} and run["outputs"] == {} and run["input_tokens"] == 1000
+
+
+def test_new_evidence_during_the_call_goes_to_a_person(world):  # noqa: F811
+    def upload(content):
+        attach(world, case, "newer.txt", b"Total 9000")
+        return read()
+
+    script(upload)
+    case = submit(world, auto=True)
+    run_jobs()
+    assert step(world, case) == "read__review"
+
+
+def test_a_file_that_is_cut_short_or_too_big_needs_a_person(world):  # noqa: F811
+    model = script(read())
+    long, big = submit(world, auto=True), submit(world, auto=True)
+    attach(world, long, "long.txt", b"x" * 100_001)
+    for number in range(6):
+        attach(world, big, f"{number}.txt", b"small")
+    run_jobs()
+    assert step(world, long) == step(world, big) == "read__review" and len(model.asked) == 2
+    assert runs(world, long)[0]["inputs"]["files_cut_short"] == ["long.txt"]
+    assert runs(world, big)[0]["inputs"]["files_not_read"] == ["5.txt"]
+
+
+def test_an_agent_cannot_add_files_where_it_cannot_act(world):  # noqa: F811
+    account(world, "bot", "APPROVER")
+    case = submit(world)
+    response = world.api.client.post(
+        f"/workflows/{case}/attachments", headers=world.people["bot"], files={"file": ("a.txt", b"x")})
+    assert response.status_code == 403
+    login = world.api.client.post("/auth/login", json={"username": "bot", "password": "a long password 1"})
+    assert login.json()["user"]["auth_source"] == "agent"
+    mine = world.start("Purchase request", "bot")
+    attach(world, mine, "quote.txt", b"x", who="bot")
+
+
+@pytest.mark.parametrize("extra", [
+    {"copy": {"type": "set", "values": {"secret": "supplier"}, "next": "send"},
+     "send": {"type": "email", "to_field": "secret", "next": "pay"}},
+    {"copy": {"type": "set", "values": {"notes": "lower(supplier)"}, "next": "send"},
+     "send": {"type": "http", "url": "https://example.com/{notes}", "next": "pay"}},
+    {"copy": {"type": "subworkflow", "workflow": "Other", "input": {"to": "supplier"}, "next": "pay"}},
+])
+def test_a_copy_of_an_agents_value_is_no_safer(extra):
+    workflow = invoice_workflow(next="copy")
+    workflow["steps"].update(extra)
+    with pytest.raises(definition.DefinitionError, match="agent fills in"):
+        definition.load(yaml.safe_dump({"format": 2, **workflow}), yaml.safe_dump(FORM))
+
+
+@pytest.mark.parametrize("kind, field", [("email", "email"), ("sms", "phone")])
+def test_the_default_address_field_is_checked_too(kind, field):
+    workflow = invoice_workflow(output={field: "text"}, next="send")
+    workflow["steps"]["send"] = {"type": kind, "next": "pay"}
+    form = {"form": {**FORM["form"], "fields": {**FORM["form"]["fields"], field: {"type": "text_input"}}}}
+    with pytest.raises(definition.DefinitionError, match="address"):
+        definition.load(yaml.safe_dump({"format": 2, **workflow}), yaml.safe_dump(form))
+
+
+def test_review_like_names_stay_usable_without_an_agent():
+    plain = {"format": 2, "start": {"next": "finance__review"}, "steps": {
+        "finance__review": {"type": "task", "assign": "starter", "actions": {"submit": "stop"}}}}
+    assert definition.load(yaml.safe_dump(plain), yaml.safe_dump(FORM))
+    clash = invoice_workflow()
+    clash["steps"]["read__review"] = plain["steps"]["finance__review"]
+    with pytest.raises(definition.DefinitionError, match="cannot be used"):
+        definition.load(yaml.safe_dump({"format": 2, **clash}), yaml.safe_dump(FORM))
+
+
+@pytest.mark.parametrize("change", [{"output": {"supplier": 42}}, {"mode": "draft", "save_as": ["notes"]}])
+def test_odd_output_descriptions_are_refused_not_crashed_on(change):
+    with pytest.raises(definition.DefinitionError):
+        definition.load(yaml.safe_dump({"format": 2, **invoice_workflow(**change)}), yaml.safe_dump(FORM))
+
+
+def test_redrafting_keeps_field_settings(world):  # noqa: F811
+    script(drafted())
+    current = world.post("admin", "/admin/definitions/draft", {"prompt": "laptops"})["model"]
+    current["fields"][1].update(section="Money", shown_when={"field": "model", "op": "is", "value": "X1"})
+    again = world.post("admin", "/admin/definitions/draft", {"prompt": "rename it", "model": current})
+    assert again["model"]["fields"][1]["section"] == "Money"
+    assert again["model"]["fields"][1]["shown_when"]["field"] == "model"
+
+
+def test_the_draft_score_needs_the_right_rules():
+    model = {"fields": [{"name": "price", "type": "number_input"}], "steps": [
+        {"kind": "approval", "roles": ["APPROVER"],
+         "only_if": {"field": "price", "op": "is more than", "value": "5000"}},
+        {"kind": "task", "roles": ["FINANCE"]}]}
+    assert not evals._approves(model, {"role": "APPROVER"})
+    assert not evals._approves(model, {"role": "FINANCE"})
+    assert evals._approves(model, {"role": "APPROVER", "only_if": {"op": "is more than", "value": 5000}})

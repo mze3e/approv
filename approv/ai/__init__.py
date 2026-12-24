@@ -25,15 +25,19 @@ FALLBACKS = ("claude-fable-5", "claude-opus-5", "claude-sonnet-5-5", "claude-son
 
 
 class AIError(RuntimeError):
-    """The call failed; it may work if tried again."""
+    """The call failed; it may work if tried again.
 
-
-class Refused(AIError):
-    """The model declined. Trying again will not help."""
+    ``reply`` is set when the model answered and so was paid for.
+    """
 
     def __init__(self, message: str, reply: "Reply | None" = None):
         super().__init__(message)
         self.reply = reply
+        self.inputs: dict | None = None  # what had been sent, if the caller keeps it
+
+
+class Refused(AIError):
+    """The model declined. Trying again will not help."""
 
 
 @dataclass
@@ -82,12 +86,12 @@ class Claude:
         if response.stop_reason == "refusal":
             raise Refused("The model declined this request", reply)
         if response.stop_reason != "end_turn":
-            raise AIError(f"The model's answer was cut short ({response.stop_reason})")
+            raise AIError(f"The model's answer was cut short ({response.stop_reason})", reply)
         text = "".join(block.text for block in response.content if block.type == "text")
         try:
             reply.data = json.loads(text)
         except ValueError as e:
-            raise AIError("The model's answer could not be read") from e
+            raise AIError("The model's answer could not be read", reply) from e
         return reply
 
 
