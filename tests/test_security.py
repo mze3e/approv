@@ -5,8 +5,10 @@ from __future__ import annotations
 import logging
 
 import pytest
+from click.testing import CliRunner
 
-from approv.db import db_manager
+from approv.cli import cli
+from approv.db import Database, db_manager
 
 
 @pytest.fixture
@@ -31,10 +33,7 @@ def people(api):
         ("get", "/admin/roles"),
         ("post", "/admin/roles"),
         ("get", "/admin/db/export"),
-        ("post", "/admin/db/import"),
-        ("post", "/admin/db/restore"),
         ("post", "/admin/db/backup"),
-        ("get", "/admin/db/backups"),
         ("get", "/admin/workflow-definitions/1"),
         ("post", "/admin/workflow-definitions"),
         ("put", "/admin/workflow-definitions/1"),
@@ -47,9 +46,13 @@ def test_admin_endpoints_refuse_other_users(api, people, method, path):
 
 
 def test_removed_role_and_disabled_account_apply_at_once(api, people):
-    db_manager.execute_write("DELETE FROM user_roles WHERE user_id IN (SELECT user_id FROM users WHERE username='ADMIN_JONES')")
+    admin = db_manager.execute_read_one("SELECT user_id FROM users WHERE username = 'ADMIN_JONES'")["user_id"]
+    with db_manager.transaction() as tx:
+        for row in tx.read("SELECT role_id FROM user_roles WHERE user_id = ?", (admin,)):
+            tx.delete("user_roles", [admin, row["role_id"]])
     assert api.client.get("/admin/users", headers=people["admin"]).status_code == 403
-    db_manager.execute_write("UPDATE users SET is_active = 0 WHERE username='ADMIN_JONES'")
+    with db_manager.transaction() as tx:
+        tx.update("users", admin, {"is_active": 0})
     assert api.client.get("/auth/me", headers=people["admin"]).status_code == 401
 
 
@@ -140,37 +143,56 @@ def test_last_admin_cannot_be_disabled(api, people):
     assert response.status_code == 409
 
 
-def test_export_then_import_round_trip(api, people):
+def test_download_restores_into_a_new_folder(api, people, tmp_path, monkeypatch):
     case = api.start(people["analyst"])
-    exported = api.client.get("/admin/db/export", headers=people["admin"]).content
+    archive = tmp_path / "download.zip"
+    archive.write_bytes(api.client.get("/admin/db/export", headers=people["admin"]).content)
     api.start(people["analyst"])
 
-    bad = api.client.post("/admin/db/import", headers=people["admin"], files={"file": ("x.db", b"junk" * 100)})
-    assert bad.status_code == 422, bad.text
-
-    good = api.client.post("/admin/db/import", headers=people["admin"], files={"file": ("x.db", exported)})
-    assert good.status_code == 200, good.text
-    cases = api.client.get("/tasks/all", headers=people["admin"]).json()
-    assert [c["instance_id"] for c in cases] == [case]
-
-
-def test_restore_only_from_the_configured_bucket(api, people, monkeypatch):
-    monkeypatch.setenv("APPROV_S3_BUCKET", "ours")
-    response = api.client.post("/admin/db/restore", headers=people["admin"],
-                               json={"bucket": "theirs", "key": "backups/approv/x.db"})
-    assert response.status_code == 400
+    restored = tmp_path / "restored"
+    result = CliRunner().invoke(cli, ["restore", str(archive), "--data", str(restored)])
+    assert result.exit_code == 0, result.output
+    other = Database()
+    other.open(restored)
+    try:
+        assert other.remote_url is None
+        rows = other.execute_read("SELECT instance_id FROM workflow_instances")
+        assert [r["instance_id"] for r in rows] == [case]
+    finally:
+        other.close()
 
 
-def test_first_run_has_one_admin_and_no_guessable_passwords(fresh_app, caplog):
+def test_backup_now_needs_a_destination(api, people, tmp_path, monkeypatch):
+    assert api.client.post("/admin/db/backup", headers=people["admin"]).status_code == 400
+    monkeypatch.setenv("APPROV_BACKUP", str(tmp_path / "backups"))
+    response = api.client.post("/admin/db/backup", headers=people["admin"])
+    assert response.status_code == 200, response.text
+    assert response.json()["copy"] == 1
+
+
+def test_a_taken_username_is_a_conflict(api, people):
+    body = {"username": "GENERAL_KHAN", "password": "long-enough"}
+    response = api.client.post("/admin/users", headers=people["admin"], json=body)
+    assert response.status_code == 409, response.text
+
+
+def test_first_run_has_no_account_until_setup(fresh_app, caplog):
     with caplog.at_level(logging.WARNING), fresh_app() as client:
-        users = db_manager.execute_read("SELECT username FROM users")
-        assert [u["username"] for u in users] == ["admin"]
-        password = next(
-            r.getMessage().split("password: ")[1].split()[0]
-            for r in caplog.records if "password: " in r.getMessage()
+        assert not db_manager.execute_read("SELECT 1 FROM users")
+        assert client.get("/setup").json()["needed"] is True
+        code = next(
+            r.getMessage().split("Setup code: ")[1]
+            for r in caplog.records if "Setup code: " in r.getMessage()
         )
-        assert client.post("/auth/login", json={"username": "admin", "password": "admin"}).status_code == 401
-        assert client.post("/auth/login", json={"username": "admin", "password": password}).status_code == 200
+        body = {"code": code, "organisation": "Acme", "username": "boss", "password": "long-enough"}
+        assert client.post("/setup", json={**body, "code": "guess"}).status_code == 403
+        assert client.post("/setup", json={**body, "password": "short"}).status_code == 422
+        assert client.post("/setup", json=body).status_code == 200
+        assert client.post("/setup", json=body).status_code == 409
+        assert client.get("/setup").json() == {"needed": False, "organisation": "Acme", "storage": None}
+        login = client.post("/auth/login", json={"username": "boss", "password": "long-enough"})
+        assert login.status_code == 200
+        assert login.json()["user"]["roles"] == ["ADMIN"]
 
 
 def test_tokens_signed_with_the_old_default_key_are_refused(api):

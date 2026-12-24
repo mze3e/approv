@@ -36,6 +36,17 @@ class ApprovClient:
         resp.raise_for_status()
         return resp.json()
 
+    # --- Setup ---
+
+    def get_setup(self) -> dict:
+        return self._get("/setup")
+
+    def run_setup(self, data: dict) -> dict:
+        resp = requests.post(f"{self.base_url}/setup", json=data)
+        if not resp.ok:
+            raise RuntimeError(resp.json().get("detail", resp.text))
+        return resp.json()
+
     # --- Auth ---
 
     def login(self, username: str, password: str) -> dict:
@@ -126,18 +137,6 @@ class ApprovClient:
         resp = requests.get(f"{self.base_url}/admin/db/export", headers=self._headers())
         resp.raise_for_status()
         return resp.content
-
-    def import_db(self, file_bytes: bytes) -> dict:
-        resp = requests.post(
-            f"{self.base_url}/admin/db/import",
-            headers={"Authorization": f"Bearer {self.token}"} if self.token else {},
-            files={"file": ("approv.db", file_bytes, "application/octet-stream")},
-        )
-        resp.raise_for_status()
-        return resp.json()
-
-    def list_backups(self) -> list:
-        return self._get("/admin/db/backups")
 
 
 class ValidationError(Exception):

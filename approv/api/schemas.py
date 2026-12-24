@@ -125,8 +125,3 @@ class RoleResponse(BaseModel):
     role_name: str
     description: str | None = None
     permissions: list[str] = []
-
-
-class S3RestoreRequest(BaseModel):
-    bucket: str
-    key: str

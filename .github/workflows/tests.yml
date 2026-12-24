@@ -21,6 +21,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -r requirements-dev.txt
-      - run: flake8 api approv client tests --count --select=E9,F63,F7,F82 --show-source --statistics
+      - run: pip install -e ".[dev]"
+      - run: flake8 approv tests --count --select=E9,F63,F7,F82 --show-source --statistics
       - run: python -m pytest
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t approv .
+      - name: Start it and check that the page and the API answer
+        run: |
+          docker run -d --name approv -p 8501:8501 approv
+          for i in $(seq 60); do
+            if curl -fs http://localhost:8501/_stcore/health && docker exec approv \
+                python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/setup')"; then
+              docker logs approv | grep "Setup code"
+              docker stop -t 60 approv
+              test "$(docker inspect -f '{{.State.ExitCode}}' approv)" = 0
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs approv
+          exit 1

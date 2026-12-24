@@ -36,7 +36,7 @@ def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
     if actions:
         cols = st.columns(len(actions))
         for i, action in enumerate(actions):
-            if cols[i].button(action["title"], key=f"action_{action['key']}", use_container_width=True):
+            if cols[i].button(action["title"], key=f"action_{action['key']}", width="stretch"):
                 values = _collect_field_values(fields, prefix)
                 return values, action["key"]
 
@@ -162,4 +162,4 @@ def render_audit_trail(audit_trail: list[dict]):
     import pandas as pd
     df = pd.DataFrame(audit_trail)
     display_cols = [c for c in ["status", "action", "description", "timestamp", "user", "role"] if c in df.columns]
-    st.dataframe(df[display_cols], use_container_width=True)
+    st.dataframe(df[display_cols], width="stretch")

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
 import threading
 import time
 
@@ -11,8 +10,8 @@ import pytest
 import yaml
 from fastapi import HTTPException
 
-from api import auth
-from api.routers.admin_router import _check_definition
+from approv.api import auth
+from approv.api.routers.admin_router import _check_definition
 from approv.access import can_act
 from approv.db import db_manager
 from approv.engine import WorkflowEngine
@@ -38,7 +37,7 @@ def definition(api, admin):
 
 def test_secret_is_never_read_half_written(tmp_path, monkeypatch):
     monkeypatch.delenv("APPROV_SECRET_KEY", raising=False)
-    monkeypatch.setattr(db_manager, "db_path", str(tmp_path / "a.db"))
+    monkeypatch.setenv("APPROV_DATA", str(tmp_path))
 
     def slow_token(n):
         time.sleep(0.2)
@@ -82,11 +81,11 @@ def test_one_bad_stored_definition_does_not_hide_other_tasks(api, admin, general
     good = api.start(general)
     source = definition(api, admin)
     bad = source.replace("role: ['GENERAL_USER']", broken, 1) if broken.startswith("role") else broken
-    other = db_manager.execute_write(
-        "INSERT INTO workflow_definitions (name, workflow_yaml, form_yaml) VALUES ('bad', ?, 'form: {}')", (bad,))
-    db_manager.execute_write(
-        "INSERT INTO workflow_instances (wf_def_id, current_status, form_data, started_by) "
-        "VALUES (?, 'general', '{}', 1)", (other,))
+    with db_manager.transaction() as tx:
+        other = tx.insert("workflow_definitions", {"name": "bad", "workflow_yaml": bad, "form_yaml": "form: {}"})
+        tx.insert("workflow_instances", {
+            "wf_def_id": other, "current_status": "general", "form_data": "{}", "started_by": 1,
+        })
     response = api.client.get("/tasks/pending", headers=general)
     assert response.status_code == 200, response.text
     assert [t["instance_id"] for t in response.json()] == [good]
@@ -97,7 +96,9 @@ def test_action_loaded_before_a_definition_edit_does_not_commit(api, admin, gene
     real = WorkflowEngine.process_action
 
     def edit_then_process(self, *args, **kwargs):
-        db_manager.execute_write("UPDATE workflow_definitions SET workflow_yaml = workflow_yaml || '\n# edit'")
+        with db_manager.transaction() as tx:
+            source = tx.get("workflow_definitions", 1)["workflow_yaml"]
+            tx.update("workflow_definitions", 1, {"workflow_yaml": source + "\n# edit"})
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(WorkflowEngine, "process_action", edit_then_process)
@@ -145,26 +146,17 @@ def test_new_user_with_unknown_role_is_not_created(api, admin):
     assert not db_manager.execute_read("SELECT 1 FROM users WHERE username = 'x'")
 
 
-def test_snapshot_without_an_admin_is_refused(api, admin, tmp_path):
-    import sqlite3
-
-    path = tmp_path / "noadmin.db"
-    path.write_bytes(api.client.get("/admin/db/export", headers=admin).content)
-    with sqlite3.connect(path) as conn:
-        conn.execute("DELETE FROM user_roles")
-    conn.close()
-    response = api.client.post("/admin/db/import", headers=admin, files={"file": ("x.db", path.read_bytes())})
-    assert response.status_code == 422, response.text
-    assert api.client.get("/admin/users", headers=admin).status_code == 200
-
-
 def test_unusable_configured_admin_password_stops_startup(fresh_app, monkeypatch):
     app = fresh_app()
     monkeypatch.setenv("APPROV_ADMIN_PASSWORD", "x" * 73)
     with pytest.raises(ValueError, match="APPROV_ADMIN_PASSWORD"):
         with app:
             pass
-    assert not db_manager.execute_read("SELECT 1 FROM users")
+    db_manager.open()
+    try:
+        assert not db_manager.execute_read("SELECT 1 FROM users")
+    finally:
+        db_manager.close()
 
 
 def test_long_password_hashed_by_an_earlier_version_still_works():
@@ -230,7 +222,7 @@ def test_admin_page_uses_current_roles():
         def __getattr__(self, name):
             return lambda *args, **kwargs: []
 
-    pages = sorted((Path(__file__).resolve().parents[1] / "client" / "pages").glob("*Admin.py"))
+    pages = sorted((Path(__file__).resolve().parents[1] / "approv" / "ui" / "pages").glob("*Admin.py"))
     assert len(pages) == 2
     for page in pages:
         app = AppTest.from_file(str(page), default_timeout=60)
@@ -255,17 +247,3 @@ def test_empty_but_wrong_role_values_are_refused(role):
     with pytest.raises(HTTPException):
         _check_definition(definition, None)
     assert not can_act({"role": role}, [], True)
-
-
-def test_snapshot_with_only_an_inactive_admin_role_is_refused(api, tmp_path):
-    db = db_manager
-    db.execute_write("UPDATE roles SET is_active = 0 WHERE role_name = 'ADMIN'")
-    snapshot = tmp_path / "snapshot.db"
-    source, target = db.get_connection(), sqlite3.connect(snapshot)
-    source.backup(target)
-    source.close()
-    target.close()
-    db.execute_write("UPDATE roles SET is_active = 1 WHERE role_name = 'ADMIN'")
-    with pytest.raises(ValueError, match="no active administrator"):
-        db._load_from_file(str(snapshot))
-    assert db.execute_read("SELECT is_active FROM roles WHERE role_name = 'ADMIN'")[0]["is_active"]

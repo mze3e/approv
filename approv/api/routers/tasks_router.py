@@ -7,10 +7,10 @@ import logging
 import yaml
 from fastapi import APIRouter, Depends, Query
 
-from api.dependencies import get_current_user, get_db, require_admin
-from api.schemas import TaskItem
+from approv.api.dependencies import get_current_user, get_db, require_admin
+from approv.api.schemas import TaskItem
 from approv.access import can_act_on_instance
-from approv.db import DatabaseManager
+from approv.db import Database
 from approv.models import UserContext
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ router = APIRouter()
 @router.get("/pending", response_model=list[TaskItem])
 def get_pending_tasks(
     current_user: UserContext = Depends(get_current_user),
-    db: DatabaseManager = Depends(get_db),
+    db: Database = Depends(get_db),
 ):
     """Get workflow instances that are waiting for the current user."""
     rows = db.execute_read(
@@ -58,7 +58,7 @@ def get_past_workflows(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     current_user: UserContext = Depends(get_current_user),
-    db: DatabaseManager = Depends(get_db),
+    db: Database = Depends(get_db),
 ):
     """Get completed workflows the user participated in or started."""
     rows = db.execute_read(
@@ -68,8 +68,8 @@ def get_past_workflows(
            FROM workflow_instances wi
            JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id
            JOIN users u ON wi.started_by = u.user_id
-           LEFT JOIN audit_trail at ON wi.instance_id = at.instance_id AND at.user_id = ?
-           WHERE (wi.started_by = ? OR at.user_id = ?)
+           LEFT JOIN audit_trail a ON wi.instance_id = a.instance_id AND a.user_id = ?
+           WHERE (wi.started_by = ? OR a.user_id = ?)
            ORDER BY wi.updated_at DESC
            LIMIT ? OFFSET ?""",
         (current_user.user_id, current_user.user_id, current_user.user_id, limit, offset),
@@ -83,7 +83,7 @@ def get_all_tasks(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     current_user: UserContext = Depends(require_admin),
-    db: DatabaseManager = Depends(get_db),
+    db: Database = Depends(get_db),
 ):
     """Admin: get all active workflow instances."""
     rows = db.execute_read(

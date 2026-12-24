@@ -1,0 +1,20 @@
+# Roles created on first start. ADMIN is always created.
+Role:
+  ADMIN:
+    Description: Manages users, roles and workflows
+    Permissions:
+      - full_system_access
+  APPROVER:
+    Description: Approves requests
+    Permissions:
+      - view_tasks
+      - complete_tasks
+  FINANCE:
+    Description: Approves large amounts
+    Permissions:
+      - view_tasks
+      - complete_tasks
+  REVIEWER:
+    Description: Can read every case and its history
+    Permissions:
+      - access_audit_logs

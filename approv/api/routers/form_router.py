@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-import os
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException
 
-from api.dependencies import get_current_user, get_db
+from approv.api.dependencies import get_current_user, get_db
+from approv import settings
 from approv.access import can_act_on_instance, can_view
-from approv.db import DatabaseManager
+from approv.db import Database
 from approv.form_spec import FormSpecBuilder
 from approv.models import FormSpec, UserContext
 from approv.validation import ValidationService
@@ -22,7 +22,7 @@ router = APIRouter()
 def get_form_spec(
     instance_id: int,
     current_user: UserContext = Depends(get_current_user),
-    db: DatabaseManager = Depends(get_db),
+    db: Database = Depends(get_db),
 ):
     """
     Returns the complete form specification for a workflow instance.
@@ -47,10 +47,9 @@ def get_form_spec(
     form_data = json.loads(instance["form_data"])
 
     # Load validation service
-    config_dir = os.environ.get("APPROV_CONFIG_DIR", "config")
-    validation_path = os.path.join(config_dir, "type_validation.yaml")
+    validation_path = settings.validation_rules_path()
     validation_service = None
-    if os.path.exists(validation_path):
+    if validation_path.exists():
         validation_service = ValidationService(config_path=validation_path)
 
     builder = FormSpecBuilder(form_config, validation_service)

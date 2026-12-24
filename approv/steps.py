@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 
 def evaluate_condition(operator: str, attribute_value, condition_value) -> bool:
     """Evaluate a condition based on the given operator."""
+    if attribute_value is None and operator != "Equal":
+        return False
     if operator == "Equal":
         return attribute_value == condition_value
     elif operator == "GreaterThan":

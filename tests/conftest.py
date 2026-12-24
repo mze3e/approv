@@ -6,7 +6,7 @@ import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import app
+from approv.api.main import app
 from approv.db import db_manager
 
 
@@ -40,17 +40,18 @@ class Api:
         )
 
 
-def _start_app(tmp_path, monkeypatch, demo: bool):
-    path = str(tmp_path / "approv.db")
-    monkeypatch.setenv("APPROV_DB_PATH", path)
-    monkeypatch.setenv("APPROV_CONFIG_DIR", str(Path(__file__).resolve().parents[1] / "config"))
-    monkeypatch.setattr(db_manager, "db_path", path)
-    monkeypatch.delenv("APPROV_SECRET_KEY", raising=False)
-    monkeypatch.delenv("APPROV_ADMIN_PASSWORD", raising=False)
+SAMPLE_CONFIG = Path(__file__).resolve().parent / "sample_config"
+
+
+def _start_app(tmp_path, monkeypatch, demo: bool, config: Path | None = SAMPLE_CONFIG):
+    monkeypatch.setenv("APPROV_DATA", str(tmp_path / "data"))
+    for name in ("APPROV_SECRET_KEY", "APPROV_ADMIN_PASSWORD", "APPROV_REMOTE",
+                 "APPROV_S3_ENDPOINT", "APPROV_BACKUP", "APPROV_SEED_DEMO", "APPROV_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    if config:
+        monkeypatch.setenv("APPROV_CONFIG_DIR", str(config))
     if demo:
         monkeypatch.setenv("APPROV_SEED_DEMO", "1")
-    else:
-        monkeypatch.delenv("APPROV_SEED_DEMO", raising=False)
     return TestClient(app)
 
 
@@ -62,7 +63,8 @@ def api(tmp_path, monkeypatch):
 
 @pytest.fixture
 def fresh_app(tmp_path, monkeypatch):
-    def start():
-        return _start_app(tmp_path, monkeypatch, demo=False)
+    """A first start: no users. ``config=None`` uses the files ApproV ships with."""
+    def start(config: Path | None = SAMPLE_CONFIG):
+        return _start_app(tmp_path, monkeypatch, demo=False, config=config)
 
     return start

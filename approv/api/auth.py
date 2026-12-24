@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from jose import JWTError, jwt
 
-from approv.db import db_manager
+from approv import settings
 from approv.passwords import hash_password, verify_password  # noqa: F401
 
 ALGORITHM = "HS256"
@@ -17,11 +17,11 @@ ACCESS_TOKEN_EXPIRE_HOURS = 24
 
 
 def secret_key() -> str:
-    """Signing key from APPROV_SECRET_KEY, or a random one kept beside the database."""
+    """Signing key from APPROV_SECRET_KEY, or a random one kept in the data folder."""
     key = os.environ.get("APPROV_SECRET_KEY")
     if key:
         return key
-    path = f"{db_manager.db_path}.secret"
+    path = str(settings.data_dir() / "secret.key")
     if not os.path.exists(path):
         _create_secret(path)
     with open(path) as f:
