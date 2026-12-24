@@ -8,7 +8,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 
 ENTRA = "https://login.microsoftonline.com/{tenant}/v2.0/.well-known/openid-configuration"
 CACHE_SECONDS = 3600
@@ -82,14 +82,11 @@ def verify_id_token(token: str) -> dict:
         key = _signing_key(provider["jwks_uri"], jwt.get_unverified_header(token).get("kid"))
         return jwt.decode(
             token,
-            key,
+            jwt.PyJWK(key, algorithm="RS256").key,
             algorithms=["RS256"],
             audience=client_id(),
             issuer=provider["issuer"],
-            options={
-                "require_aud": True, "require_iss": True, "require_exp": True, "require_sub": True,
-                "verify_at_hash": False,
-            },
+            options={"require": ["aud", "iss", "exp", "sub"]},
         )
-    except (JWTError, KeyError) as e:
+    except (jwt.PyJWTError, KeyError) as e:
         raise TokenError(f"Invalid identity token: {e}") from e

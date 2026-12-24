@@ -347,6 +347,7 @@ class Database:
             self.path,
             remote or os.environ.get("APPROV_REMOTE") or None,
             endpoint_url=os.environ.get("APPROV_S3_ENDPOINT") or None,
+            cache=True,  # One request reads dozens of times.
         )
         try:
             self._store.migrate(MIGRATIONS)

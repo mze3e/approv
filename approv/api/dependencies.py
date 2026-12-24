@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from approv.api.auth import verify_token
+from approv.api.auth import session_mark, verify_token
 from approv.access import ADMIN_ROLE, AGENT
 from approv.db import Database, db_manager, now
 from approv.models import UserContext
@@ -28,10 +28,11 @@ def get_current_user(
     """
     payload = verify_token(credentials.credentials)
     user = payload and db.execute_read_one(
-        "SELECT user_id, username FROM users WHERE user_id = ? AND is_active = 1",
+        "SELECT user_id, username, password_hash FROM users WHERE user_id = ? AND is_active = 1",
         (int(payload["sub"]),),
     )
-    if not user or user["username"] != payload["username"]:
+    if (not user or user["username"] != payload["username"]
+            or payload.get("mark") != session_mark(user["password_hash"])):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired token",

@@ -566,7 +566,7 @@ def test_a_refused_recipient_is_a_failure(monkeypatch):
         def __exit__(self, *args):
             pass
 
-        def starttls(self):
+        def starttls(self, context=None):
             pass
 
         def sendmail(self, sender, recipients, message):

@@ -29,6 +29,7 @@ VERSIONS = {  # the last commit of each released step, oldest first
     "2ee2427": "phase 4",
     "7ca7f89": "phase 5",
     "b43f7f8": "phase 6",
+    "45a0dd1": "phase 7",
 }
 SQLITE = {"b40e119", "84f750e"}
 
