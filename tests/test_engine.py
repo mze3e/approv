@@ -566,7 +566,7 @@ def test_a_refused_recipient_is_a_failure(monkeypatch):
         def __exit__(self, *args):
             pass
 
-        def starttls(self):
+        def starttls(self, context=None):
             pass
 
         def sendmail(self, sender, recipients, message):
@@ -653,3 +653,16 @@ def test_a_stuck_name_lookup_does_not_hold_the_worker(monkeypatch):
         assert time.monotonic() - started < 5
     finally:
         release.set()
+
+
+def test_an_old_choice_without_a_default_leaves_the_case_where_it_is():
+    """The original sample workflow is like this; its running cases must still move."""
+    old = {"workflow": {
+        "start": {"class": "Start", "outputs": ["ask"]},
+        "ask": {"class": "ExclusiveChoice", "require_user_action": True, "role": [], "outputs": ["stop"],
+                "conditions": {"yes": {"operator": "Equal", "attribute": "agreed", "value": True,
+                                       "next_status": "stop"}}},
+    }}
+    form = {"form": {"fields": {"agreed": {"type": "toggle"}}, "actions": {"submit": {}}}}
+    routes = definition.convert(old, form)["steps"]["ask"]["actions"]["submit"]
+    assert routes[-1]["to"] == "ask" and routes[0]["to"] == "stop"

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from approv import ai, oidc, sso
-from approv.api.auth import SSO_TOKEN_EXPIRE_HOURS, create_access_token, verify_password
+from approv import ai, oidc, sso, throttle
+from approv.api.auth import SSO_TOKEN_EXPIRE_HOURS, create_access_token, hash_password, verify_password
 from approv.api.dependencies import get_current_user, get_db, load_context
 from approv.api.schemas import LoginRequest, LoginResponse, SsoRequest, UserInfo
 from approv.db import Database, has_users
 from approv.models import UserContext
 
 router = APIRouter()
+
+# Checked when there is no such account, so that the answer takes as long.
+NO_PASSWORD = hash_password("no account has this password")
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -21,12 +24,20 @@ def login(req: LoginRequest, db: Database = Depends(get_db)):
         "WHERE username = ? AND COALESCE(auth_source, 'local') IN ('local', 'agent')",
         (req.username,),
     )
-    if not user:
+    delay = throttle.wait(req.username)
+    if delay:
+        raise HTTPException(
+            status_code=429, detail=f"Too many wrong passwords. Try again in {delay // 60 + 1} minutes.",
+            headers={"Retry-After": str(delay)},
+        )
+    right = verify_password(req.password, user["password_hash"] if user else NO_PASSWORD)
+    if not user or not right:
+        throttle.failed(req.username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    throttle.passed(req.username)
+    # Said only to someone who knows the password.
     if not user["is_active"]:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is disabled")
-    if not verify_password(req.password, user["password_hash"]):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
     # Get user roles
     roles = db.execute_read(
@@ -37,7 +48,7 @@ def login(req: LoginRequest, db: Database = Depends(get_db)):
     )
     role_names = [r["role_name"] for r in roles]
 
-    token = create_access_token(user["user_id"], user["username"], role_names)
+    token = create_access_token(user["user_id"], user["username"], role_names, user["password_hash"])
 
     return LoginResponse(
         access_token=token,

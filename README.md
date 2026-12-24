@@ -4,6 +4,9 @@ An open source workflow approval engine built with FastAPI and Streamlit. Its da
 is kept by [FlashDuck](https://github.com/mze3e/FlashDuck) in a folder, optionally
 copied to S3. There is no database server to run.
 
+Guides: [administrator](docs/admin-guide.md), [workflow author](docs/author-guide.md),
+[developer](docs/developer-guide.md).
+
 ## Run
 
 With Docker:
@@ -101,6 +104,11 @@ approv start
 
 S3 credentials come from the usual AWS variables or profile.
 
+Mail goes over STARTTLS and the server's certificate is checked. For a relay with
+a certificate of its own, set `SMTP_TLS_VERIFY=0`, or better, add its authority
+to the system's. A workflow step that names its own `smtp_host` must bring its
+own `smtp_user` and `smtp_pass`.
+
 `approv start` listens on this computer only; `--host 0.0.0.0` changes that.
 Run one ApproV per data folder.
 
@@ -131,6 +139,27 @@ Users, passwords, cases and audit entries keep their numbers. Old workflow
 definitions keep working; `approv convert workflow.yaml --form form.yaml` prints
 one in the current format. The S3 backup
 settings `APPROV_S3_BUCKET` and `APPROV_DB_PATH` are no longer used.
+
+A step that named no role could be acted on by anyone signed in; now it is the
+starter's. If only someone else may fill in one of its fields (the 1.x sample's
+president step is one), an administrator passes the task to them on **Pending
+Items → Pass on anyone's task**.
+
+**Another thing behaves differently:** the person who started a case can no longer
+act on a step that asks for a role, even if they hold it. A case waiting on such
+a step needs someone else with the role. If a workflow should let people approve
+their own requests, add `allow_self_approval: true` to it; cases already running
+keep the definition they started with.
+
+## Security
+
+- Ten wrong passwords for one name in ten minutes and it must wait.
+- A new password ends that account's earlier sessions. Disabling an account or
+  removing a role takes effect on its next request.
+- ApproV does not serve HTTPS. Put it behind a proxy that does before anyone
+  uses it from another machine, and limit the size of requests there.
+- Administrators write workflows, and a workflow can call any address this
+  server can reach. Give the `ADMIN` role accordingly.
 
 ## Access rules
 

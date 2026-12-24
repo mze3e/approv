@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 import smtplib
+import ssl
 from email.mime.text import MIMEText
 from string import Formatter
 from urllib.parse import quote
@@ -84,20 +85,27 @@ def http(step: dict, data: dict, key: str) -> tuple[str, dict | None]:
 def send_mail(recipients: list[str], subject: str, body: str, smtp: dict | None = None) -> bool:
     """Send, or only log if no mail server is configured. Returns whether it was sent."""
     smtp = smtp or {}
+    own_server = bool(smtp.get("smtp_host"))
     host = smtp.get("smtp_host") or os.environ.get("SMTP_HOST", "")
     if not host:
         logger.info("Email (no SMTP_HOST, not sent): to=%s subject=%s", ", ".join(recipients), subject)
         return False
     port = int(smtp.get("smtp_port") or os.environ.get("SMTP_PORT", "587"))
-    user = smtp.get("smtp_user") or os.environ.get("SMTP_USER", "")
+    # A workflow that names its own server brings its own sign-in: the system's is not sent there.
+    user = smtp.get("smtp_user") or ("" if own_server else os.environ.get("SMTP_USER", ""))
+    password = smtp.get("smtp_pass") or ("" if own_server else os.environ.get("SMTP_PASS", ""))
     message = MIMEText(body)
     message["Subject"] = " ".join(subject.split())
     message["From"] = os.environ.get("SMTP_FROM") or user or "approv@localhost"
     message["To"] = ", ".join(recipients)
     with smtplib.SMTP(host, port, timeout=30) as server:
-        server.starttls()
+        # Without a context, smtplib accepts any certificate.
+        context = ssl.create_default_context()
+        if os.environ.get("SMTP_TLS_VERIFY") == "0":
+            context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+        server.starttls(context=context)
         if user:
-            server.login(user, smtp.get("smtp_pass") or os.environ.get("SMTP_PASS", ""))
+            server.login(user, password)
         refused = server.sendmail(message["From"], recipients, message.as_string())
         if refused:
             raise smtplib.SMTPException(f"{len(refused)} recipient(s) refused")  # no addresses

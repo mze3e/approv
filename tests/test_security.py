@@ -196,7 +196,7 @@ def test_first_run_has_no_account_until_setup(fresh_app, caplog):
 
 
 def test_tokens_signed_with_the_old_default_key_are_refused(api):
-    from jose import jwt
+    import jwt
 
     forged = jwt.encode({"sub": "1", "username": "ADMIN_JONES", "roles": ["ADMIN"]},
                         "dev-secret-key-change-in-production", algorithm="HS256")

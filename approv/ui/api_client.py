@@ -195,6 +195,9 @@ class ApprovClient:
     def reassign_task(self, task_id: int, user_id: int) -> dict:
         return self._post(f"/tasks/{task_id}/reassign", {"user_id": user_id})
 
+    def get_open_tasks(self) -> list:
+        return self._get("/tasks/open")
+
     def get_people(self) -> list:
         return self._get("/tasks/people")
 

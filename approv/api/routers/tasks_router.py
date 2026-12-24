@@ -48,6 +48,24 @@ def get_pending_tasks(
     return found
 
 
+@router.get("/open", response_model=list[TaskItem])
+def get_open_tasks(current_user: UserContext = Depends(require_admin), db: Database = Depends(get_db)):
+    """Admin: every open task and who holds it, so that one whose holder is away can be passed on."""
+    rows = db.execute_read(
+        """SELECT t.task_id, t.step, t.claimed_by, t.due_at, COALESCE(c.username, a.username) AS claimed_by_name,
+                  wi.instance_id, wd.name AS wf_def_name, wi.current_status, u.username AS started_by
+           FROM tasks t
+           JOIN workflow_instances wi ON wi.instance_id = t.instance_id
+           JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id
+           JOIN users u ON wi.started_by = u.user_id
+           LEFT JOIN users c ON c.user_id = t.claimed_by
+           LEFT JOIN users a ON a.user_id = t.assignee_id
+           WHERE t.status = 'open' AND wi.completed_at IS NULL
+           ORDER BY t.due_at NULLS LAST, t.task_id"""
+    )
+    return [TaskItem(**row) for row in rows]
+
+
 def _open_task(tx, task_id: int) -> tuple[dict, dict]:
     task = tx.get("tasks", task_id)
     if not task or task["status"] != "open":

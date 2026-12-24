@@ -399,3 +399,17 @@ def test_a_test_run_checks_later_steps_too(world):  # noqa: F811
     assert not refused["ok"] and "order" in refused["error"]
     body["values"]["order"] = "PO-1"
     assert world.post("admin", "/admin/definitions/test", body)["outcome"] == "completed"
+
+
+def test_an_administrator_can_pass_on_a_task_claimed_by_someone_who_left(world):  # noqa: F811
+    add_approver(world, "second")
+    case = request(world)
+    task = task_of(world, "manager", case)
+    world.post("manager", f"/tasks/{task['task_id']}/claim")
+    world.api.client.put(f"/admin/users/{person(world, 'manager')}", headers=world.people["admin"],
+                         json={"is_active": False})
+    found = world.api.client.get("/tasks/open", headers=world.people["admin"]).json()
+    held = next(t for t in found if t["instance_id"] == case)
+    assert held["claimed_by_name"] == "manager"
+    world.post("admin", f"/tasks/{held['task_id']}/reassign", {"user_id": person(world, "second")})
+    world.act("second", case, "approve")

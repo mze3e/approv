@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 import tempfile
 from datetime import datetime, timedelta, timezone
 
-from jose import JWTError, jwt
+import jwt
 
 from approv import settings
 from approv.passwords import hash_password, verify_password  # noqa: F401
@@ -46,11 +47,18 @@ def _create_secret(path: str) -> None:
         os.remove(tmp)
 
 
+def session_mark(password_hash: str | None) -> str:
+    """Changes when the password does, which ends the sessions signed in before."""
+    return hashlib.sha256((password_hash or "").encode()).hexdigest()[:16]
+
+
 def create_access_token(
-    user_id: int, username: str, roles: list[str], hours: int = ACCESS_TOKEN_EXPIRE_HOURS
+    user_id: int, username: str, roles: list[str], password_hash: str | None = None,
+    hours: int = ACCESS_TOKEN_EXPIRE_HOURS,
 ) -> str:
     expire = datetime.now(timezone.utc) + timedelta(hours=hours)
-    payload = {"sub": str(user_id), "username": username, "roles": roles, "exp": expire}
+    payload = {"sub": str(user_id), "username": username, "roles": roles, "exp": expire,
+               "mark": session_mark(password_hash)}
     return jwt.encode(payload, secret_key(), algorithm=ALGORITHM)
 
 
@@ -58,5 +66,5 @@ def verify_token(token: str) -> dict | None:
     """Decode and verify a JWT. Returns payload dict or None."""
     try:
         return jwt.decode(token, secret_key(), algorithms=[ALGORITHM])
-    except JWTError:
+    except jwt.InvalidTokenError:
         return None

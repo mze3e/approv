@@ -695,4 +695,8 @@ def test_the_draft_score_needs_the_right_rules():
         {"kind": "task", "roles": ["FINANCE"]}]}
     assert not evals._approves(model, {"role": "APPROVER"})
     assert not evals._approves(model, {"role": "FINANCE"})
-    assert evals._approves(model, {"role": "APPROVER", "only_if": {"op": "is more than", "value": 5000}})
+    rule = {"field": ["cost", "price"], "op": "is more than", "value": 5000}
+    assert evals._approves(model, {"role": "APPROVER", "only_if": rule})
+    model["fields"].append({"name": "quantity", "type": "number_input"})
+    model["steps"][0]["only_if"]["field"] = "quantity"
+    assert not evals._approves(model, {"role": "APPROVER", "only_if": rule})
