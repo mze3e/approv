@@ -106,6 +106,78 @@ class ApprovClient:
     def get_audit_trail(self, instance_id: int) -> list:
         return self._get(f"/workflows/{instance_id}/audit")
 
+    def get_diagram(self, instance_id: int) -> str:
+        return self._get(f"/workflows/{instance_id}/diagram")["diagram"]
+
+    def add_comment(self, instance_id: int, text: str) -> dict:
+        return self._post(f"/workflows/{instance_id}/comments", {"text": text})
+
+    def get_attachments(self, instance_id: int) -> list:
+        return self._get(f"/workflows/{instance_id}/attachments")
+
+    def add_attachment(self, instance_id: int, name: str, content: bytes) -> dict:
+        resp = requests.post(
+            f"{self.base_url}/workflows/{instance_id}/attachments",
+            headers={"Authorization": f"Bearer {self.token}"}, files={"file": (name, content)},
+        )
+        self._check(resp)
+        return resp.json()
+
+    def download_attachment(self, instance_id: int, attachment_id: int) -> bytes:
+        resp = requests.get(
+            f"{self.base_url}/workflows/{instance_id}/attachments/{attachment_id}", headers=self._headers()
+        )
+        self._check(resp)
+        return resp.content
+
+    def remove_attachment(self, instance_id: int, attachment_id: int) -> dict:
+        return self._delete(f"/workflows/{instance_id}/attachments/{attachment_id}")
+
+    def _delete(self, path: str) -> dict:
+        resp = requests.delete(f"{self.base_url}{path}", headers=self._headers())
+        self._check(resp)
+        return resp.json()
+
+    # --- Inbox ---
+
+    def claim_task(self, task_id: int) -> dict:
+        return self._post(f"/tasks/{task_id}/claim")
+
+    def release_task(self, task_id: int) -> dict:
+        return self._post(f"/tasks/{task_id}/release")
+
+    def reassign_task(self, task_id: int, user_id: int) -> dict:
+        return self._post(f"/tasks/{task_id}/reassign", {"user_id": user_id})
+
+    def get_people(self) -> list:
+        return self._get("/tasks/people")
+
+    def get_delegations(self) -> list:
+        return self._get("/tasks/delegations")
+
+    def add_delegation(self, data: dict) -> dict:
+        return self._post("/tasks/delegations", data)
+
+    def end_delegation(self, delegation_id: int) -> dict:
+        return self._delete(f"/tasks/delegations/{delegation_id}")
+
+    # --- Designer ---
+
+    def check_definition(self, workflow_yaml: str, form_yaml: str) -> dict:
+        return self._post("/admin/definitions/check", {"workflow_yaml": workflow_yaml, "form_yaml": form_yaml})
+
+    def test_definition(self, workflow_yaml: str, form_yaml: str, values: dict) -> dict:
+        return self._post(
+            "/admin/definitions/test",
+            {"workflow_yaml": workflow_yaml, "form_yaml": form_yaml, "values": values},
+        )
+
+    def get_lists(self) -> list:
+        return self._get("/admin/lists")
+
+    def save_list(self, name: str, items: list[str]) -> dict:
+        return self._put("/admin/lists", {"name": name, "items": items})
+
     # --- Forms ---
 
     def get_form_spec(self, instance_id: int, task_id: int | None = None) -> dict:

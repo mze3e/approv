@@ -4,7 +4,6 @@ import streamlit as st
 import pandas as pd
 
 from approv.ui.api_client import ApprovClient
-from approv.ui.form_renderer import render_form, render_audit_trail
 
 st.set_page_config(page_title="Past Workflows", page_icon="📜", layout="wide")
 
@@ -41,22 +40,7 @@ else:
     instance_ids = [w["instance_id"] for w in workflows]
     selected_id = st.selectbox("Select workflow instance", instance_ids)
 
-    if selected_id and st.button("View"):
-        try:
-            wf = client.get_workflow(selected_id)
-            st.write(f"**Status:** `{wf['current_status']}`")
-            st.write(f"**Started by:** {wf.get('started_by', 'N/A')}")
-
-            # Show form in read-only mode
-            form_spec = client.get_form_spec(selected_id)
-            # Override all fields to disabled for read-only view
-            for field in form_spec.get("fields", []):
-                field["disabled"] = True
-            form_spec["actions"] = []  # No actions for read-only
-            render_form(form_spec)
-
-            st.divider()
-            st.subheader("Audit Trail")
-            render_audit_trail(wf.get("audit_trail", []))
-        except Exception as e:
-            st.error(f"Failed to load workflow details: {e}")
+    if selected_id and st.button("Open"):
+        st.session_state.active_instance_id = selected_id
+        st.session_state.pop("active_task_id", None)
+        st.switch_page("Home.py")

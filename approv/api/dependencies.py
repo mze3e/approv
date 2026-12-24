@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from approv.api.auth import verify_token
 from approv.access import ADMIN_ROLE
-from approv.db import Database, db_manager
+from approv.db import Database, db_manager, now
 from approv.models import UserContext
 
 security = HTTPBearer()
@@ -39,7 +39,7 @@ def get_current_user(
     return load_context(db, user["user_id"], user["username"])
 
 
-def load_context(db: Database, user_id: int, username: str) -> UserContext:
+def load_context(db: Database, user_id: int, username: str, stand_ins: bool = True) -> UserContext:
     """Everything the account may do, read now."""
     roles = db.execute_read(
         """SELECT r.role_name FROM roles r JOIN user_roles ur ON r.role_id = ur.role_id
@@ -79,6 +79,16 @@ def load_context(db: Database, user_id: int, username: str) -> UserContext:
         permissions=[p["permission_name"] for p in permissions],
         workflow_roles=workflow_roles,
         workflow_permissions=workflow_permissions,
+        # One level only: standing in is not passed on.
+        delegations=[
+            load_context(db, row["user_id"], row["username"], stand_ins=False)
+            for row in db.execute_read(
+                """SELECT DISTINCT u.user_id, u.username FROM delegations d
+                   JOIN users u ON u.user_id = d.user_id AND u.is_active = 1
+                   WHERE d.delegate_id = ? AND d.starts_at <= ? AND d.ends_at > ?""",
+                (user_id, now(), now()),
+            )
+        ] if stand_ins else [],
     )
 
 

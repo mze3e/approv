@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
+from urllib.parse import quote
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
 
-from approv import definition, settings
+from approv import definition, designer, files, forms, settings
 from approv.access import ADMIN_ROLE, actionable_tasks, can_view
 from approv.api.dependencies import get_current_user, get_db
-from approv.api.schemas import ActionRequest, WorkflowCreateRequest, WorkflowInstanceResponse
-from approv.db import Database
+from approv.api.schemas import (
+    ActionRequest, Attachment, CommentRequest, WorkflowCreateRequest, WorkflowInstanceResponse,
+)
+from approv.db import Database, now
 from approv.engine import Case, current_version, start_case
 from approv.expr import ExprError
 from approv.form_spec import FormSpecBuilder
@@ -108,6 +113,18 @@ def get_workflow(
     return _response(db, instance_id)
 
 
+@router.get("/{instance_id}/diagram")
+def get_diagram(
+    instance_id: int,
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    """The workflow this case runs on, drawn, with the steps it is at."""
+    instance = _load_viewable(db, instance_id, current_user)
+    config = definition.load(instance["workflow_yaml"], instance["form_yaml"])
+    return {"diagram": designer.diagram(config, instance["current_status"].split(", "))}
+
+
 @router.post("/{instance_id}/action", response_model=WorkflowInstanceResponse)
 def submit_action(
     instance_id: int,
@@ -141,16 +158,30 @@ def submit_action(
             task = mine[0]
             allowed = json.loads(task["roles_json"])
             role = next((r for r in roles if r in allowed), roles[0] if roles else "")
+            principal = task["acting_for"]
+            if principal is not current_user:
+                roles = principal.roles_for(instance["wf_def_id"])
+                role = next((r for r in roles if r in allowed), "")
+                values = builder.editable_values(req.field_values, roles)
             case = Case(tx, instance_id, current_user.user_id, role)
+            if principal is not current_user:
+                case.on_behalf = (principal.user_id, principal.username)
             # Only what this step lets the person change is checked and kept.
-            changes = definition.editable(case.config["steps"][task["step"]], values)
+            step = case.config["steps"][task["step"]]
+            changes = forms.clean(
+                form_config, step, definition.editable(step, values), case.data, req.action,
+                forms.editable_names(builder, step, principal.roles_for(instance["wf_def_id"])),
+                forms.options(tx.read, form_config, instance["wf_def_id"]),
+            )
             if rules_path.exists():
                 errors = ValidationService(config_path=rules_path).validate_form(
                     changes, builder.get_field_validation_rules()
                 )
                 if errors:
-                    raise HTTPException(status_code=422, detail={"validation_errors": errors})
+                    raise forms.FormError(errors)
             case.complete_task(task, req.action, changes)
+    except forms.FormError as e:
+        raise HTTPException(status_code=422, detail={"validation_errors": e.errors})
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     return _response(db, instance_id)
@@ -183,3 +214,154 @@ def get_audit_trail(
     _load_viewable(db, instance_id, current_user)
 
     return _load_audit_trail(db, instance_id)
+
+
+# --- Comments and attachments ---
+
+MAX_COMMENT = 4000
+MAX_FILES = 50
+
+
+def _note(tx, instance: dict, user: UserContext, action: str, description: str):
+    tx.insert("audit_trail", {
+        "instance_id": instance["instance_id"], "status": instance["current_status"], "action": action,
+        "description": description, "user_id": user.user_id, "role_name": "",
+    })
+
+
+@router.post("/{instance_id}/comments")
+def add_comment(
+    instance_id: int,
+    req: CommentRequest,
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    instance = _load_viewable(db, instance_id, current_user)
+    text = req.text.strip()
+    if not text or len(text) > MAX_COMMENT:
+        raise HTTPException(status_code=422, detail=f"Write between 1 and {MAX_COMMENT} characters")
+    with db.transaction() as tx:
+        _note(tx, instance, current_user, "Commented", text)
+    return {"message": "Added"}
+
+
+def _max_bytes() -> int:
+    return int(float(os.environ.get("APPROV_MAX_UPLOAD_MB", "10")) * 1024 * 1024)
+
+
+@router.get("/{instance_id}/attachments", response_model=list[Attachment])
+def list_attachments(
+    instance_id: int,
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    instance = _load_viewable(db, instance_id, current_user)
+    rows = db.execute_read(
+        """SELECT a.attachment_id, a.name, a.size, a.sha256, a.uploaded_by AS uploader_id,
+                  u.username AS uploaded_by, a.created_at
+           FROM attachments a JOIN users u ON u.user_id = a.uploaded_by
+           WHERE a.instance_id = ? AND a.removed_at IS NULL ORDER BY a.attachment_id""",
+        (instance_id,),
+    )
+    admin = ADMIN_ROLE in current_user.roles
+    return [
+        Attachment(**row, can_remove=not instance["completed_at"]
+                   and (admin or row["uploader_id"] == current_user.user_id))
+        for row in rows
+    ]
+
+
+def _check_room(read_one, instance_id: int):
+    held = read_one(
+        "SELECT COUNT(*) AS n FROM attachments WHERE instance_id = ? AND removed_at IS NULL", (instance_id,)
+    )["n"]
+    if held >= MAX_FILES:
+        raise HTTPException(status_code=409, detail=f"A case can hold at most {MAX_FILES} files")
+
+
+@router.post("/{instance_id}/attachments")
+def add_attachment(
+    instance_id: int,
+    file: UploadFile | None = File(None),
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    instance = _load_viewable(db, instance_id, current_user)
+    if instance["completed_at"]:
+        raise HTTPException(status_code=409, detail="Workflow is already completed")
+    if file is None:
+        raise HTTPException(status_code=422, detail="Choose a file")
+    limit = _max_bytes()
+    content = file.file.read(limit + 1)
+    if len(content) > limit:
+        raise HTTPException(status_code=413, detail=f"Files can be at most {limit // (1024 * 1024)} MB")
+    # Only the last part of the name, without anything unprintable.
+    name = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if c.isprintable()).strip()[:200] or "file"
+    if not content:
+        raise HTTPException(status_code=422, detail="The file is empty")
+    # Refused before anything is stored; checked again below, where it is certain.
+    _check_room(db.execute_read_one, instance_id)
+    try:
+        digest = files.save(db.path, content, db.store.remote)
+    except Exception:
+        raise HTTPException(status_code=503, detail="The file could not be stored; try again")
+    with db.transaction() as tx:
+        _check_room(tx.read_one, instance_id)
+        attachment_id = tx.insert("attachments", {
+            "instance_id": instance_id, "name": name, "size": len(content), "sha256": digest,
+            "uploaded_by": current_user.user_id,
+        })
+        # The checksum goes into the audit trail, so a swapped file can be told.
+        _note(tx, instance, current_user, "Attached a file", f"{name} (sha256 {digest})")
+    return {"attachment_id": attachment_id}
+
+
+def _attachment(db: Database, instance_id: int, attachment_id: int) -> dict:
+    row = db.execute_read_one(
+        "SELECT * FROM attachments WHERE attachment_id = ? AND instance_id = ? AND removed_at IS NULL",
+        (attachment_id, instance_id),
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="No such file")
+    return row
+
+
+@router.get("/{instance_id}/attachments/{attachment_id}")
+def download_attachment(
+    instance_id: int,
+    attachment_id: int,
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    _load_viewable(db, instance_id, current_user)
+    row = _attachment(db, instance_id, attachment_id)
+    try:
+        content = files.load(db.path, row["sha256"], db.store.remote)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    # Never shown by the browser as a page.
+    return Response(content=content, media_type="application/octet-stream", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(row['name'], safe='')}",
+        "X-Content-Type-Options": "nosniff",
+    })
+
+
+@router.delete("/{instance_id}/attachments/{attachment_id}")
+def remove_attachment(
+    instance_id: int,
+    attachment_id: int,
+    current_user: UserContext = Depends(get_current_user),
+    db: Database = Depends(get_db),
+):
+    """Take a file off a running case. The audit trail keeps its name and checksum."""
+    instance = _load_viewable(db, instance_id, current_user)
+    row = _attachment(db, instance_id, attachment_id)
+    if instance["completed_at"]:
+        raise HTTPException(status_code=409, detail="Workflow is already completed")
+    if row["uploaded_by"] != current_user.user_id and ADMIN_ROLE not in current_user.roles:
+        raise HTTPException(status_code=403, detail="Only the uploader or an administrator can remove it")
+    with db.transaction() as tx:
+        tx.update("attachments", attachment_id, {"removed_at": now()})
+        _note(tx, instance, current_user, "Removed a file", row["name"])
+    return {"message": "Removed"}

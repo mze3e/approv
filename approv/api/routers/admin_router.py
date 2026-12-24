@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import yaml
@@ -9,11 +10,14 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from approv import audit, definition, sso, templates
+from approv import audit, definition, designer, sso, templates, testrun
 from approv.access import actionable_tasks, view_reasons
 from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import (
     AccessExplanation,
+    CheckRequest,
+    CheckResult,
+    LookupList,
     JobItem,
     TemplateItem,
     RoleMapping,
@@ -191,6 +195,62 @@ def update_workflow_definition(
         (wf_def_id,),
     )
     return WorkflowDefinitionResponse(**updated)
+
+
+# --- Designer support ---
+
+
+@router.post("/definitions/check", response_model=CheckResult)
+def check_definition(req: CheckRequest, current_user: UserContext = Depends(require_admin)):
+    """Is this definition usable, and what does it look like?"""
+    try:
+        _check_definition(req.workflow_yaml, req.form_yaml)
+    except HTTPException as e:
+        return CheckResult(ok=False, error=str(e.detail))
+    return CheckResult(ok=True, diagram=designer.diagram(definition.load(req.workflow_yaml, req.form_yaml)))
+
+
+@router.post("/definitions/test", response_model=CheckResult)
+def test_definition(
+    req: CheckRequest,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Run a case with these answers, everyone approving, and keep nothing."""
+    checked = check_definition(req, current_user)
+    if checked.ok:
+        try:
+            checked.path, checked.outcome = testrun.run(
+                db, req.workflow_yaml, req.form_yaml, req.values, current_user.user_id
+            )
+        except ValueError as e:
+            checked.ok, checked.error = False, str(e)
+    return checked
+
+
+@router.get("/lists", response_model=list[LookupList])
+def lookup_lists(current_user: UserContext = Depends(require_admin), db: Database = Depends(get_db)):
+    rows = db.execute_read("SELECT name, items_json FROM lookup_lists ORDER BY name")
+    return [LookupList(name=r["name"], items=json.loads(r["items_json"])) for r in rows]
+
+
+@router.put("/lists", response_model=LookupList)
+def save_lookup_list(
+    req: LookupList,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Add or replace a list of choices that forms can use (``options_from: list:NAME``)."""
+    name = req.name.strip()
+    items = list(dict.fromkeys(i.strip() for i in req.items if i.strip()))
+    if not name or len(name) > 100 or len(items) > 5000:
+        raise HTTPException(status_code=422, detail="Give a name and at most 5000 values")
+    with db.transaction() as tx:
+        if tx.get("lookup_lists", name):
+            tx.update("lookup_lists", name, {"items_json": json.dumps(items)})
+        else:
+            tx.insert("lookup_lists", {"name": name, "items_json": json.dumps(items)})
+    return LookupList(name=name, items=items)
 
 
 # --- Templates ---
@@ -513,7 +573,10 @@ def backup_now(
     destination = os.environ.get("APPROV_BACKUP")
     if not destination:
         raise HTTPException(status_code=400, detail="APPROV_BACKUP is not set")
-    number = db.backup(destination)
+    try:
+        number = db.backup(destination)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
     return {"message": f"Backup {number} written to {destination}", "copy": number}
 
 
@@ -522,8 +585,12 @@ def export_database(
     current_user: UserContext = Depends(require_admin),
     db: Database = Depends(get_db),
 ):
+    try:
+        content = db.export_zip()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Export failed: {e}")
     return Response(
-        content=db.export_zip(),
+        content=content,
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=approv-backup.zip"},
     )

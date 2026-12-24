@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import yaml
 
-from approv import expr
+from approv import expr, forms
 from approv.worktime import Calendar, parse_duration
 
 FORMAT = 2
@@ -19,7 +19,7 @@ ENDS_AT_ONCE = ("reject", "send_back")
 TYPES = {
     "task": ({"actions"}, {"title", "roles", "users", "assign", "require", "due", "remind_after",
                            "escalate_after", "escalate_to", "allow_self_approval", "fields",
-                           "strict_reject"}),
+                           "hidden", "strict_reject"}),
     "decision": (set(), {"routes", "table"}),
     "set": ({"next"}, {"values"}),
     "parallel": ({"branches", "next"}, {"join"}),
@@ -48,6 +48,11 @@ def load(workflow_yaml: str, form_yaml: str | None = None) -> dict:
     if config.get("format") != FORMAT:
         config = convert(config, form if isinstance(form, dict) else {})
     check(config)
+    if isinstance(form, dict):
+        try:
+            forms.check(form)
+        except (ValueError, TypeError, AttributeError) as e:
+            raise DefinitionError(f"Form: {e}") from e
     return config
 
 
@@ -95,7 +100,9 @@ def next_step(step: dict, action: str, data: dict) -> tuple[str, str | None]:
 
 
 def editable(step: dict, values: dict) -> dict:
-    """Keep what may be changed at this step. ``fields`` names them; comments always can."""
+    """Keep what may be changed at this step. ``fields`` names them; comments always can.
+    A field in ``hidden`` is not on the page, so it cannot be changed there."""
+    values = {k: v for k, v in values.items() if k not in step.get("hidden", [])}
     if "fields" not in step:
         return values
     return {k: v for k, v in values.items() if k in step["fields"] or k == "comments"}
@@ -236,7 +243,7 @@ def _check_step(name: str, step, steps: dict, in_branch: bool) -> None:
 
 def _check_task(name: str, step: dict, steps: dict, in_branch: bool) -> None:
     _flag(step, f"Step '{name}'")
-    for key in ("roles", "users", "escalate_to", "fields"):
+    for key in ("roles", "users", "escalate_to", "fields", "hidden"):
         _names(step.get(key), f"Step '{name}' {key}")
     if step.get("assign") not in (None, "starter"):
         raise DefinitionError(f"Step '{name}' can only 'assign: starter'")
