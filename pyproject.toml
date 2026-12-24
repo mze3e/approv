@@ -14,6 +14,7 @@ dependencies = [
     "flashduck[extensions] @ https://github.com/mze3e/FlashDuck/archive/a47c1c282febf8c1e3d6551c7e1d63220172f0a5.tar.gz",
     "PyYAML",
     "pandas",
+    "pyarrow",
     "click",
     "fastapi",
     "uvicorn[standard]",

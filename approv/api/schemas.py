@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
-from typing import Any, Optional
+from datetime import date
+from typing import Any, Literal, Optional
+
+from pydantic import BaseModel, Field
 
 
 class WorkflowRole(BaseModel):
@@ -246,3 +248,29 @@ class RoleResponse(BaseModel):
     role_name: str
     description: str | None = None
     permissions: list[str] = []
+
+
+# --- Reports ---
+
+
+class ReportRequest(BaseModel):
+    sql: str = Field(min_length=1, max_length=20_000)
+    as_of: date | None = None
+    format: Literal["json", "csv", "parquet"] = "json"
+
+
+class SavedReport(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    description: str = Field(default="", max_length=500)
+    sql: str = Field(min_length=1, max_length=20_000)
+
+
+class RetentionRequest(BaseModel):
+    days: int | None = Field(default=None, ge=1, le=36_500)
+
+
+class RetentionRule(BaseModel):
+    wf_def_id: int
+    name: str
+    days: int | None = None
+    expired: int = 0

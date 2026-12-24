@@ -32,6 +32,11 @@ def verify(rows: list[dict], head: str | None) -> dict:
 
 def check(read) -> dict:
     """Verify using ``read(sql) -> list of rows`` with times as text."""
-    rows = read(f"SELECT {', '.join(FIELDS)}, hash FROM audit_trail ORDER BY audit_id")
-    head = read(f"SELECT value FROM settings WHERE name = '{HEAD}'")
-    return verify(rows, head[0]["value"] if head else None)
+    # One statement, so an entry added meanwhile cannot make head and trail disagree.
+    fields = ", ".join(f"a.{f}" for f in [*FIELDS, "hash"])
+    rows = read(
+        f"SELECT {fields}, s.value AS head FROM (SELECT 1) AS one "
+        f"LEFT JOIN audit_trail a ON true LEFT JOIN settings s ON s.name = '{HEAD}' ORDER BY a.audit_id"
+    )
+    head = rows[0]["head"]
+    return verify([r for r in rows if r["audit_id"] is not None], head)

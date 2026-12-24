@@ -277,6 +277,7 @@ ADMINS = ["admin"]
 VIEWERS = ["requester", "manager", "auditor", "scoped", "admin"]
 ACTORS = ["manager", "scoped"]
 PUBLIC = None
+REPORTERS = ["auditor", "admin"]
 
 # (method, path): (who may, request body)
 ENDPOINTS = {
@@ -335,6 +336,15 @@ ENDPOINTS = {
     ("get", "/admin/jobs"): (ADMINS, None),
     ("post", "/admin/jobs/{job_id}/retry"): (ADMINS, None),
     ("post", "/admin/jobs/{job_id}/skip"): (ADMINS, None),
+    ("get", "/reports"): (REPORTERS, None),
+    ("post", "/reports/run"): (REPORTERS, {"sql": "select 1"}),
+    ("post", "/reports"): (REPORTERS, {"name": "n", "sql": "select 1"}),
+    ("delete", "/reports/{report_id}"): (REPORTERS, None),
+    ("get", "/admin/health"): (ADMINS, None),
+    ("post", "/admin/db/drill"): (ADMINS, None),
+    ("get", "/admin/retention"): (ADMINS, None),
+    ("get", "/admin/retention/{wf_def_id}"): (ADMINS, None),
+    ("put", "/admin/retention/{wf_def_id}"): (ADMINS, {"days": None}),
     # Last, because it ends the case the others look at.
     ("post", "/workflows/{instance_id}/cancel"): (["requester", "admin"], None),
 }
@@ -365,8 +375,11 @@ def test_every_endpoint_against_every_role(shipped, caplog):
     task = db_manager.execute_read_one("SELECT task_id FROM tasks WHERE status = 'open'")["task_id"]
     for (method, path), (allowed, body) in ENDPOINTS.items():
         url = path.format(instance_id=case, wf_def_id=1, user_id=users["plain"], mapping_id=999, job_id=999, key="nothing",
-                          attachment_id=999, delegation_id=999, task_id=task)
+                          attachment_id=999, delegation_id=999, task_id=task,
+                          report_id=999)
         params = {"user_id": users["plain"]} if "access" in path else None
+        if path == "/admin/retention/{wf_def_id}" and method == "get":
+            params = {"days": 1}
         for who in ["anonymous", *EVERYONE]:
             with caplog.at_level(logging.CRITICAL):
                 response = shipped.client.request(

@@ -153,7 +153,9 @@ def _tell_people(db: Database, job: dict) -> None:
             failed = type(e).__name__  # the others still get theirs
     if failed:
         with db.transaction() as tx:
-            tx.update("jobs", job["job_id"], {"payload_json": json.dumps({"sent": sorted(sent)})})
+            # Cancelled meanwhile, perhaps because the case's data was removed.
+            if tx.get("jobs", job["job_id"])["status"] == "running":
+                tx.update("jobs", job["job_id"], {"payload_json": json.dumps({"sent": sorted(sent)})})
         _fail(db, job["job_id"], f"Email failed ({failed})")
         return
     with db.transaction() as tx:

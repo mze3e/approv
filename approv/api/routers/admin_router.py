@@ -6,11 +6,12 @@ import json
 import os
 
 import yaml
+from flashduck import FlashDuckError
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 
-from approv import audit, definition, designer, sso, templates, testrun
+from approv import audit, definition, ops, designer, sso, templates, testrun
 from approv.access import actionable_tasks, view_reasons
 from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import (
@@ -19,6 +20,8 @@ from approv.api.schemas import (
     CheckResult,
     LookupList,
     JobItem,
+    RetentionRequest,
+    RetentionRule,
     TemplateItem,
     RoleMapping,
     RoleMappingRequest,
@@ -574,8 +577,8 @@ def backup_now(
     if not destination:
         raise HTTPException(status_code=400, detail="APPROV_BACKUP is not set")
     try:
-        number = db.backup(destination)
-    except OSError as e:
+        number = ops.backup(db, destination)
+    except (FlashDuckError, OSError, ValueError) as e:
         raise HTTPException(status_code=500, detail=f"Backup failed: {e}")
     return {"message": f"Backup {number} written to {destination}", "copy": number}
 
@@ -594,3 +597,76 @@ def export_database(
         media_type="application/zip",
         headers={"Content-Disposition": "attachment; filename=approv-backup.zip"},
     )
+
+
+# --- Operations ---
+
+
+@router.get("/health")
+def system_health(
+    request: Request,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    worker = getattr(request.app.state, "worker", None)
+    return ops.health(db, None if worker is None else worker.is_alive())
+
+
+@router.post("/db/drill")
+def restore_drill(
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Restore the scheduled backup into a temporary folder and check it."""
+    source = os.environ.get("APPROV_BACKUP")
+    if not source:
+        raise HTTPException(status_code=400, detail="APPROV_BACKUP is not set")
+    return ops.drill(db, source)
+
+
+def _retention(db: Database, wf_def_id: int, name: str, days: int | None) -> RetentionRule:
+    return RetentionRule(
+        wf_def_id=wf_def_id, name=name, days=days,
+        expired=len(ops.expired(db.execute_read, wf_def_id, days)) if days else 0,
+    )
+
+
+@router.get("/retention", response_model=list[RetentionRule])
+def list_retention(
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    return [
+        _retention(db, d["wf_def_id"], d["name"], ops.retention_days(db, d["wf_def_id"]))
+        for d in db.execute_read("SELECT wf_def_id, name FROM workflow_definitions ORDER BY name")
+    ]
+
+
+@router.get("/retention/{wf_def_id}", response_model=RetentionRule)
+def preview_retention(
+    wf_def_id: int,
+    days: int = Query(ge=1),
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """How many cases a rule of ``days`` would clear at once."""
+    return _retention(db, wf_def_id, _workflow_name(db, wf_def_id), days)
+
+
+@router.put("/retention/{wf_def_id}", response_model=RetentionRule)
+def set_retention(
+    wf_def_id: int,
+    req: RetentionRequest,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    name = _workflow_name(db, wf_def_id)
+    ops.set_retention(db, wf_def_id, req.days)
+    return _retention(db, wf_def_id, name, req.days)
+
+
+def _workflow_name(db: Database, wf_def_id: int) -> str:
+    row = db.execute_read_one("SELECT name FROM workflow_definitions WHERE wf_def_id = ?", (wf_def_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="No such workflow")
+    return row["name"]

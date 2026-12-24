@@ -11,6 +11,7 @@ import os
 import secrets
 import shutil
 import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -110,6 +111,15 @@ _USE_TABLES = {
     "lookup_lists": ({"name": TEXT, "items_json": TEXT}, "name", []),
 }
 
+# Added by migration 005, for reports and retention.
+_REPORT_COLUMNS = {"workflow_instances": {"purged_at": TIME}}
+_REPORT_TABLES = {
+    "reports": ({
+        "report_id": NUMBER, "name": TEXT, "description": TEXT, "sql": TEXT, "created_by": NUMBER,
+        "created_at": TIME, "updated_at": TIME,
+    }, "report_id", ["name"]),
+}
+
 _DEFINED = {
     **{
         name: ({**columns, **_NEW_COLUMNS.get(name, {}), **_ENGINE_COLUMNS.get(name, {})}, key, unique)
@@ -118,9 +128,10 @@ _DEFINED = {
     **_NEW_TABLES,
     **_ENGINE_TABLES,
     **_USE_TABLES,
+    **_REPORT_TABLES,
 }
 TABLES = {
-    name: ({**columns, **_USE_COLUMNS.get(name, {})}, key, unique)
+    name: ({**columns, **_USE_COLUMNS.get(name, {}), **_REPORT_COLUMNS.get(name, {})}, key, unique)
     for name, (columns, key, unique) in _DEFINED.items()
 }
 
@@ -130,7 +141,7 @@ ID_COLUMNS = {
     "workflow_definitions": "wf_def_id", "workflow_instances": "instance_id",
     "audit_trail": "audit_id", "role_mappings": "mapping_id",
     "workflow_versions": "version_id", "tasks": "task_id", "jobs": "job_id",
-    "delegations": "delegation_id", "attachments": "attachment_id",
+    "delegations": "delegation_id", "attachments": "attachment_id", "reports": "report_id",
 }
 
 
@@ -284,11 +295,20 @@ def _add_everyday_use(tx) -> None:
         tx.create_table(name, columns, key, unique)
 
 
+def _add_reports(tx) -> None:
+    for table, columns in _REPORT_COLUMNS.items():
+        for column, kind in columns.items():
+            tx.add_column(table, column, kind)
+    for name, (columns, key, unique) in _REPORT_TABLES.items():
+        tx.create_table(name, columns, key, unique)
+
+
 MIGRATIONS = [
     ("001_initial", _create_tables),
     ("002_access_and_audit_chain", _add_access_and_audit_chain),
     ("003_workflow_engine", _add_engine),
     ("004_everyday_use", _add_everyday_use),
+    ("005_reports_and_retention", _add_reports),
 ]
 
 
@@ -298,6 +318,9 @@ class Database:
         self.path: Path | None = None
         # True while a save is on this server but not yet in its remote.
         self.unconfirmed = False
+        # Held while attached files are added, copied or removed, so that a
+        # backup never loses a file it has just listed, nor an upload its file.
+        self.files_lock = threading.RLock()
 
     def open(self, path: str | os.PathLike | None = None, remote: str | None = None) -> None:
         """Open the store, creating it and its tables if needed."""
@@ -387,14 +410,15 @@ class Database:
 
     def backup(self, destination: str) -> int:
         """Copy the store to a folder or ``s3://`` URL; return the copy number."""
-        endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
-        # A server recovered from storage may not have every file yet. Fetch them
-        # first, so a backup either holds them all or fails.
-        for row in self.execute_read("SELECT sha256 FROM attachments WHERE removed_at IS NULL"):
-            files.load(self.path, row["sha256"], self.store.remote)
-        number = self.store.backup(destination, endpoint)
-        files.copy_out(self.path, open_remote(destination, endpoint))
-        return number
+        with self.files_lock:
+            endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
+            # A server recovered from storage may not have every file yet. Fetch them
+            # first, so a backup either holds them all or fails.
+            for row in self.execute_read("SELECT sha256 FROM attachments WHERE removed_at IS NULL"):
+                files.load(self.path, row["sha256"], self.store.remote)
+            number = self.store.backup(destination, endpoint)
+            files.copy_out(self.path, open_remote(destination, endpoint))
+            return number
 
     def export_zip(self) -> bytes:
         """A backup of the store as one file, for download."""
