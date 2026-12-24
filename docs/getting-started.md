@@ -13,9 +13,8 @@ docker run -p 127.0.0.1:8501:8501 -v approv-data:/data approv
 Or with Python 3.11 or newer:
 
 ```bash
-git clone https://github.com/mze3e/approv && cd approv
 python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install .
+pip install approv
 approv start
 ```
 

@@ -58,6 +58,6 @@ The upgrade test needs the full git history and also
 
 ## FlashDuck
 
-ApproV installs FlashDuck from a fixed commit, named in `pyproject.toml`. To
-work on both, `pip install -e ../FlashDuck` after installing ApproV. When a new
-FlashDuck is needed, raise its version, or pip keeps the old one.
+ApproV installs FlashDuck from PyPI; the accepted versions are in `pyproject.toml`.
+To work on both, `pip install -e ../FlashDuck` after installing ApproV. When ApproV
+needs something new in FlashDuck, release FlashDuck first and raise the minimum here.
