@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import requests
-from typing import Any
 
 
 class ApprovClient:

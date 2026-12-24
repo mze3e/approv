@@ -52,7 +52,6 @@ def main(made: dict, username: str, password: str, starter_name: str, starter_pa
         verify = client.get("/admin/audit/verify", headers=headers)
         assert verify.status_code == 200 and verify.json()["ok"], verify.text
         # Both old cases still move, and a new one can be started.
-        draft = list(made)[0]
         roles = [r["role_id"] for r in client.get("/admin/roles", headers=headers).json() if r["role_name"] != "ADMIN"]
         body = {"username": "colleague", "password": "a long password 2", "role_ids": roles}
         assert client.post("/admin/users", headers=headers, json=body).status_code == 200

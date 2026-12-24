@@ -1,0 +1,36 @@
+site_name: ApproV
+site_description: Open source workflow and approval engine with FastAPI and Streamlit
+site_url: https://mze3e.github.io/approv/
+repo_url: https://github.com/mze3e/approv
+repo_name: mze3e/approv
+theme:
+  name: material
+  features: [content.code.copy, navigation.sections, search.suggest]
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle: {icon: material/weather-night, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle: {icon: material/weather-sunny, name: Light mode}
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.superfences
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Using ApproV: using.md
+  - Administration:
+      - Administrator guide: admin-guide.md
+      - Settings: configuration.md
+      - Single sign-on: sso.md
+      - Your data: data.md
+      - Security: security.md
+  - Workflows:
+      - Author guide: author-guide.md
+      - Reference: workflows.md
+      - AI and agents: ai.md
+  - Developer guide: developer-guide.md
