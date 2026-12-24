@@ -67,6 +67,7 @@ def _agent(spec: dict, case: dict) -> str | None:
 def _approves(model: dict, wanted: dict) -> bool:
     """An approval step for the role, applying exactly when it should."""
     kinds = {f["name"]: f["type"] for f in model["fields"]}
+    labels = {f["name"]: f"{f['name']} {f.get('title') or ''}".lower() for f in model["fields"]}
     for step in model["steps"]:
         if step.get("kind") != "approval" or wanted["role"] not in step.get("roles", []):
             continue
@@ -74,6 +75,8 @@ def _approves(model: dict, wanted: dict) -> bool:
         if not expected and not found:
             return True
         if expected and found and found["op"] == expected["op"] and kinds.get(found["field"]) == "number_input":
+            if not any(word in labels[found["field"]] for word in expected["field"]):
+                continue
             try:
                 if float(found["value"]) == float(expected["value"]):
                     return True
