@@ -574,8 +574,9 @@ def test_a_refused_recipient_is_a_failure(monkeypatch):
 
     monkeypatch.setenv("SMTP_HOST", "mail.invalid")
     monkeypatch.setattr(smtplib, "SMTP", Server)
-    with pytest.raises(smtplib.SMTPException):
+    with pytest.raises(smtplib.SMTPException) as caught:
         services.send_mail(["a@example.com", "b@example.com"], "s", "b")
+    assert "@" not in str(caught.value) and "550" not in str(caught.value)
 
 
 @pytest.mark.parametrize("source", ["x + x", "[x, x]", "n * n", "n + n"])

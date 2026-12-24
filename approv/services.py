@@ -91,7 +91,7 @@ def send_mail(recipients: list[str], subject: str, body: str, smtp: dict | None 
             server.login(user, smtp.get("smtp_pass") or os.environ.get("SMTP_PASS", ""))
         refused = server.sendmail(message["From"], recipients, message.as_string())
         if refused:
-            raise smtplib.SMTPRecipientsRefused(refused)
+            raise smtplib.SMTPException(f"{len(refused)} recipient(s) refused")  # no addresses
     return True
 
 
