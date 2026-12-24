@@ -16,8 +16,11 @@ def test_wrong_passwords_lead_to_a_wait_even_for_the_right_one(api, monkeypatch)
     for _ in range(throttle.TRIES):
         assert _sign_in(api, "admin_jones", "wrong").status_code == 401
     assert _sign_in(api, "admin_jones", "admin_jones").status_code == 429
+    # A name in other letter case is counted by itself, and leaves this wait alone.
+    assert _sign_in(api, "Admin_Jones", "wrong").status_code == 401
+    assert _sign_in(api, "admin_jones", "wrong").status_code == 429
     for _ in range(throttle.TRIES):
-        _sign_in(api, "ADMIN_JONES", "wrong")
+        assert _sign_in(api, "ADMIN_JONES", "wrong").status_code == 401
     refused = _sign_in(api, "ADMIN_JONES", "admin_jones")
     assert refused.status_code == 429 and int(refused.headers["Retry-After"]) > 0
     assert _sign_in(api, "GENERAL_KHAN", "general_khan").status_code == 200
