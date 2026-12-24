@@ -23,12 +23,30 @@ logger = logging.getLogger(__name__)
 DAY = 24 * 3600
 
 
+# Held while the maintenance thread uses the store, which cancelling its task does not stop.
+maintenance_lock = threading.Lock()
+
+
 def maintain(db: Database) -> None:
     """Keep the store small and, if asked, write a backup."""
-    db.store.compact(keep_days=float(os.environ.get("APPROV_HISTORY_DAYS", "30")))
-    destination = os.environ.get("APPROV_BACKUP")
-    if destination:
-        logger.info("Backup %s written to %s", db.backup(destination), destination)
+    with maintenance_lock:
+        if not db.is_open:
+            return
+        db.store.compact(keep_days=float(os.environ.get("APPROV_HISTORY_DAYS", "30")))
+        destination = os.environ.get("APPROV_BACKUP")
+        if destination:
+            logger.info("Backup %s written to %s", db.backup(destination), destination)
+
+
+async def retry_copy(db: Database):
+    """After a failed upload, keep trying so the copy catches up without another save."""
+    while True:
+        await asyncio.sleep(30)
+        if db.unconfirmed:
+            try:
+                await asyncio.to_thread(db.flush)
+            except Exception:
+                logger.warning("Still cannot copy to storage", exc_info=True)
 
 
 async def daily_maintenance(db: Database):
@@ -57,17 +75,19 @@ async def lifespan(app: FastAPI):
                     "Found approv.db from an earlier version. To keep its data, stop ApproV "
                     "and run: approv import-sqlite approv.db"
                 )
-        task = asyncio.create_task(daily_maintenance(db_manager))
+        tasks = [
+            asyncio.create_task(daily_maintenance(db_manager)),
+            asyncio.create_task(retry_copy(db_manager)),
+        ]
         try:
             yield
         finally:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
     finally:
-        db_manager.close()
+        with maintenance_lock:
+            db_manager.close()
 
 
 app = FastAPI(
@@ -118,4 +138,4 @@ app.include_router(admin_router.router, prefix="/admin", tags=["Administration"]
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok"}
+    return {"status": "ok", "unconfirmed": db_manager.unconfirmed}

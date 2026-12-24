@@ -17,9 +17,23 @@ class ApprovClient:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
+    @staticmethod
+    def _check(resp) -> None:
+        """Raise with the server's explanation rather than only the status code."""
+        if resp.ok:
+            return
+        try:
+            detail = resp.json()["detail"]
+        except (ValueError, KeyError, TypeError):
+            detail = resp.text
+        raise requests.HTTPError(f"{resp.status_code}: {detail}", response=resp)
+
+    def copy_pending(self) -> bool:
+        return self._get("/health").get("unconfirmed", False)
+
     def _get(self, path: str, params: dict | None = None) -> dict | list:
         resp = requests.get(f"{self.base_url}{path}", headers=self._headers(), params=params)
-        resp.raise_for_status()
+        self._check(resp)
         return resp.json()
 
     def _post(self, path: str, json_data: dict | None = None) -> dict:
@@ -28,12 +42,12 @@ class ApprovClient:
             data = resp.json()
             if "detail" in data and isinstance(data["detail"], dict) and "validation_errors" in data["detail"]:
                 raise ValidationError(data["detail"]["validation_errors"])
-        resp.raise_for_status()
+        self._check(resp)
         return resp.json()
 
     def _put(self, path: str, json_data: dict | None = None) -> dict:
         resp = requests.put(f"{self.base_url}{path}", headers=self._headers(), json=json_data)
-        resp.raise_for_status()
+        self._check(resp)
         return resp.json()
 
     # --- Setup ---
@@ -54,7 +68,7 @@ class ApprovClient:
             f"{self.base_url}/auth/login",
             json={"username": username, "password": password},
         )
-        resp.raise_for_status()
+        self._check(resp)
         data = resp.json()
         self.token = data["access_token"]
         return data
@@ -135,7 +149,7 @@ class ApprovClient:
 
     def export_db(self) -> bytes:
         resp = requests.get(f"{self.base_url}/admin/db/export", headers=self._headers())
-        resp.raise_for_status()
+        self._check(resp)
         return resp.content
 
 

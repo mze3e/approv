@@ -1,16 +1,26 @@
 # Roles created on first start. ADMIN is always created.
+# The users are created only with APPROV_SEED_DEMO=1.
+User:
+  admin: {}
+  requester: {}
+  manager: {}
+  finance: {}
+
 Role:
   ADMIN:
     Description: Manages users, roles and workflows
+    Users: ['admin']
     Permissions:
       - full_system_access
   APPROVER:
     Description: Approves requests
+    Users: ['manager']
     Permissions:
       - view_tasks
       - complete_tasks
   FINANCE:
     Description: Approves large amounts
+    Users: ['finance']
     Permissions:
       - view_tasks
       - complete_tasks

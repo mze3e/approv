@@ -7,11 +7,14 @@ import sqlite3
 
 import pytest
 from click.testing import CliRunner
+from flashduck import replica
 
-from approv.cli import cli
+from approv.api.routers import setup_router
+from approv.cli import cli, local_url
 from approv.db import Database, db_manager
-from approv.migrate import import_sqlite
+from approv.migrate import import_sqlite, read_sqlite
 from approv.passwords import hash_password
+from approv.steps import evaluate_condition
 
 
 def setup(client, caplog, **extra):
@@ -186,3 +189,70 @@ def test_import_refuses_a_file_that_is_not_a_database(tmp_path):
 def test_sql_command_reads_the_data(api):
     result = CliRunner().invoke(cli, ["sql", "SELECT username FROM users WHERE username = 'POTUS'"])
     assert result.exit_code == 0 and "POTUS" in result.output, result.output
+
+
+def test_unreachable_storage_leaves_the_app_usable(fresh_app, caplog, tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("upload refused")
+
+    with caplog.at_level(logging.WARNING), fresh_app() as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(replica.Publisher, "publish", fail)
+            response = setup(client, caplog, storage=str(tmp_path / "remote"))
+        assert response.status_code == 422, response.text
+        assert client.get("/setup").json() == {"needed": True, "organisation": None, "storage": None}
+        assert setup(client, caplog).status_code == 200
+
+
+def test_a_save_not_yet_copied_is_reported_until_it_is(fresh_app, caplog, tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("upload refused")
+
+    with caplog.at_level(logging.WARNING), fresh_app() as client:
+        assert setup(client, caplog, storage=str(tmp_path / "remote")).status_code == 200
+        headers = login(client, "admin", "admin-password")
+        with monkeypatch.context() as patch:
+            patch.setattr(replica.Publisher, "publish", fail)
+            response = client.post("/workflows/", headers=headers, json={"wf_def_id": 1})
+            assert response.status_code == 503, response.text
+            assert client.get("/health").json()["unconfirmed"] is True
+        db_manager.flush()
+        assert client.get("/health").json()["unconfirmed"] is False
+
+
+def test_a_request_that_lost_the_setup_race_changes_nothing(fresh_app, caplog, tmp_path, monkeypatch):
+    with caplog.at_level(logging.WARNING), fresh_app() as client:
+        assert setup(client, caplog).status_code == 200
+        client.app.state.setup_code = "again"
+        answers = iter([False, True])  # passed the first check, then someone else finished
+        monkeypatch.setattr(setup_router, "has_users", lambda db: next(answers))
+        body = {"code": "again", "organisation": "B", "username": "b", "password": "password-b",
+                "storage": str(tmp_path / "other")}
+        assert client.post("/setup", json=body).status_code == 409
+        assert db_manager.remote_url is None
+
+
+def test_shipped_demo_users_can_sign_in(fresh_app, monkeypatch):
+    app = fresh_app(config=None)
+    monkeypatch.setenv("APPROV_SEED_DEMO", "1")
+    with app as client:
+        for name in ("admin", "requester", "manager", "finance"):
+            login(client, name, name)
+
+
+def test_import_handles_uri_characters_in_the_file_name(tmp_path):
+    old = old_database(tmp_path / "approv#1?.db")
+    assert len(read_sqlite(old)["users"]) == 1
+
+
+@pytest.mark.parametrize("host,url", [
+    ("127.0.0.1", "http://127.0.0.1:8000"), ("0.0.0.0", "http://127.0.0.1:8000"),
+    ("::", "http://[::1]:8000"), ("::1", "http://[::1]:8000"),
+])
+def test_api_address_for_each_listen_address(host, url):
+    assert local_url(host, 8000) == url
+
+
+def test_missing_value_still_matches_a_list_holding_null():
+    assert evaluate_condition("InList", None, [None, "pending"])
+    assert not evaluate_condition("GreaterThan", None, 1)

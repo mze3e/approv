@@ -91,6 +91,16 @@ def show_home():
     """Main workflow interaction page."""
     show_sidebar()
     st.title("ApproV")
+    try:
+        if client.copy_pending():
+            st.warning(
+                "Recent changes are saved on the server but not yet copied to storage. "
+                "Do not repeat them; this clears once the copy succeeds."
+            )
+    except Exception:
+        pass
+    if "action_error" in st.session_state:
+        st.error(st.session_state.pop("action_error"))
 
     # Start new workflow section
     st.subheader("Start New Workflow")
@@ -157,7 +167,9 @@ def show_home():
                 st.session_state.validation_errors = e.errors
                 st.rerun()
             except Exception as e:
-                st.error(f"Action failed: {e}")
+                # Kept across the rerun so the page shows the current state with the reason.
+                st.session_state.action_error = f"Action failed: {e}"
+                st.rerun()
 
         # Show audit trail below form
         st.divider()

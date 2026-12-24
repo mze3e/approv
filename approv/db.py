@@ -5,6 +5,7 @@ One process writes. Reads are SQL; writes go through :meth:`Database.transaction
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import secrets
@@ -16,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from flashduck import Store
+from flashduck import NotConfirmedError, Store
 from flashduck.remote import open_remote
 
 from approv import settings
@@ -152,6 +153,8 @@ class Database:
     def __init__(self):
         self._store: Store | None = None
         self.path: Path | None = None
+        # True while a save is on this server but not yet in its remote.
+        self.unconfirmed = False
 
     def open(self, path: str | os.PathLike | None = None, remote: str | None = None) -> None:
         """Open the store, creating it and its tables if needed."""
@@ -172,6 +175,16 @@ class Database:
         if self._store is not None:
             store, self._store = self._store, None
             store.close()
+        self.unconfirmed = False
+
+    @property
+    def is_open(self) -> bool:
+        return self._store is not None
+
+    def flush(self) -> None:
+        """Copy anything still pending to the remote."""
+        self.store.flush()
+        self.unconfirmed = False
 
     @property
     def store(self) -> Store:
@@ -197,8 +210,17 @@ class Database:
     @contextmanager
     def transaction(self):
         """Run several writes atomically; nothing is saved if the block raises."""
-        with self.store.transaction() as inner:
-            yield Tx(inner)
+        wrote = False
+        try:
+            with self.store.transaction() as inner:
+                yield Tx(inner)
+                wrote = True
+        except NotConfirmedError:
+            self.unconfirmed = True
+            raise
+        # A confirmed save carries every earlier one with it.
+        if wrote and self.remote_url:
+            self.unconfirmed = False
 
     # --- Storage ---
 
@@ -211,7 +233,13 @@ class Database:
             raise ValueError("Storage is already set")
         _check_remote(url)
         path = self.path
-        self.open(path, url)
+        try:
+            self.open(path, url)
+        except BaseException:
+            # FlashDuck remembers the remote before its first upload, so forget it again.
+            (path / "flashduck.json").write_text(json.dumps({"remote": None, "endpoint_url": None}))
+            self.open(path)
+            raise
 
     def backup(self, destination: str) -> int:
         """Copy the store to a folder or ``s3://`` URL; return the copy number."""

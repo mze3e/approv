@@ -11,7 +11,7 @@ With Docker:
 ```bash
 git clone https://github.com/mze3e/approv && cd approv
 docker build -t approv .
-docker run -p 8501:8501 -v approv-data:/data approv
+docker run -p 127.0.0.1:8501:8501 -v approv-data:/data approv
 ```
 
 Or with Python 3.11 or newer:
@@ -24,6 +24,9 @@ approv start
 ```
 
 Then open http://localhost:8501.
+
+The page is plain HTTP. Both commands above keep it on this computer. To let
+others reach it, put a proxy that provides HTTPS in front.
 
 ## Set up and try it
 
@@ -39,8 +42,8 @@ Then open http://localhost:8501.
 
 The audit trail under the form shows who did what and when.
 
-To try sample users instead, start with `APPROV_SEED_DEMO=1` on empty data. Each
-password is then the lowercase username. Never use this on a server others can
+To try sample users instead (`admin`, `requester`, `manager`, `finance`), start
+with `APPROV_SEED_DEMO=1` on empty data. Each password is the username. Never use this on a server others can
 reach.
 
 ## Settings
@@ -58,9 +61,8 @@ reach.
 
 S3 credentials come from the usual AWS variables or profile.
 
-`approv start` listens on this computer only. To let others reach the page, use
-`--host 0.0.0.0` behind a proxy that provides HTTPS. Run one ApproV per data
-folder.
+`approv start` listens on this computer only; `--host 0.0.0.0` changes that.
+Run one ApproV per data folder.
 
 ## Your data
 

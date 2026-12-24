@@ -54,11 +54,14 @@ def run_setup(req: SetupRequest, request: Request, db: Database = Depends(get_db
         raise HTTPException(status_code=422, detail=problem)
 
     with request.app.state.setup_lock:
+        # Checked again here: a request that lost the race must change nothing.
+        if has_users(db):
+            raise HTTPException(status_code=409, detail="Setup is already done")
         if req.storage and req.storage.strip():
             try:
                 db.use_remote(req.storage.strip())
-            except ValueError as e:
-                raise HTTPException(status_code=422, detail=str(e))
+            except Exception as e:
+                raise HTTPException(status_code=422, detail=f"Cannot use that storage: {e}")
         with db.transaction() as tx:
             if tx.read_one("SELECT 1 FROM users LIMIT 1"):
                 raise HTTPException(status_code=409, detail="Setup is already done")

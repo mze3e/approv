@@ -19,7 +19,7 @@ def read_sqlite(path: str | Path) -> dict[str, list[dict]]:
     """Read and check an old database. Raises ``ValueError`` if it is unsound."""
     if not Path(path).is_file():
         raise ValueError(f"No file {path}")
-    source = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True)
+    source = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
     source.row_factory = sqlite3.Row
     try:
         check = source.execute("PRAGMA integrity_check").fetchone()[0]

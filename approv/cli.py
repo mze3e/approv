@@ -45,8 +45,7 @@ def _use(data: str | None) -> None:
 def start(host, port, api_host, api_port, data):
     """Run the API and the web page until stopped."""
     _use(data)
-    local = "127.0.0.1" if api_host in ("0.0.0.0", "::") else api_host
-    api_url = f"http://{local}:{api_port}"
+    api_url = local_url(api_host, api_port)
     # One API process: it is the only writer of the data.
     api = [sys.executable, "-m", "uvicorn", "approv.api.main:app", "--host", api_host, "--port", str(api_port)]
     ui = [
@@ -77,6 +76,12 @@ def start(host, port, api_host, api_port, data):
         for process in reversed(processes):
             _stop(process)
     sys.exit(code)
+
+
+def local_url(host: str, port: int) -> str:
+    """Where this machine reaches a server listening on ``host``."""
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
 
 def _wait_for(url: str, process: subprocess.Popen, seconds: float = 120) -> None:
