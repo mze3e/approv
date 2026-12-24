@@ -69,6 +69,21 @@ for task in tasks:
                 if st.button("Reassign", key=f"give_{task['task_id']}", disabled=not everyone):
                     do(client.reassign_task, task["task_id"], everyone[name])
 
+if admin:
+    with st.expander("Pass on anyone's task"):
+        st.caption("For a task whose holder is away or has left.")
+        try:
+            held = {t["task_id"]: t for t in client.get_open_tasks()}
+        except Exception as e:
+            st.error(f"Failed to load open tasks: {e}")
+            held = {}
+        chosen = st.selectbox("Task", list(held), format_func=lambda i: (
+            f"{held[i]['wf_def_name']} #{held[i]['instance_id']} · {held[i]['step']} · "
+            f"{held[i]['claimed_by_name'] or 'not claimed'}"))
+        name = st.selectbox("Give it to", list(everyone), key="pass_to")
+        if st.button("Pass on", disabled=not (held and everyone)):
+            do(client.reassign_task, chosen, everyone[name])
+
 st.divider()
 st.subheader("Out of office")
 st.caption("Someone else can act on your tasks while you are away. They never approve their own requests.")

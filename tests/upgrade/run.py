@@ -32,6 +32,8 @@ VERSIONS = {  # the last commit of each released step, oldest first
     "45a0dd1": "phase 7",
 }
 SQLITE = {"b40e119", "84f750e"}
+# Its sample has a step with no role whose box only another role may tick.
+NEEDS_PASSING_ON = {"b40e119"}
 
 
 def run(command: list[str], cwd: Path, env: dict) -> str:
@@ -67,6 +69,8 @@ def upgrade(ref: str, work: Path) -> None:
     new_env = {**env, "APPROV_DATA": str(work / "data"), "PYTHONPATH": str(ROOT)}
     if ref in SQLITE:
         run([sys.executable, "-m", "approv.cli", "import-sqlite", str(work / "approv.db")], ROOT, new_env)
+    if ref in NEEDS_PASSING_ON:
+        new_env["UPGRADE_MAY_PASS_ON"] = "1"
     run([sys.executable, str(HERE / "check_new.py"), made, *reader, *starter], ROOT, new_env)
 
 

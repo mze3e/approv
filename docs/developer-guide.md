@@ -37,7 +37,7 @@ own description is at `http://localhost:8000/docs`.
 
 ## Adding a step type
 
-1. Name its settings in `STEPS` in `definition.py` and check their values there.
+1. Name its settings in `TYPES` in `definition.py` and check their values there.
 2. Handle entering it in `engine.py`. If it waits on the outside world, queue a
    job and handle it in `worker.py`, including what happens when it gives up.
 3. Teach `testrun.py` to walk through it, and the diagram to draw it.

@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
 from fastapi.testclient import TestClient  # noqa: E402
 
-SAMPLE = {"number_input": 5, "checkbox": True, "date_input": "2026-03-03", "multiselect": []}
+SAMPLE = {"number_input": 5, "checkbox": True, "toggle": True, "date_input": "2026-03-03", "multiselect": []}
 
 
 def value(field: dict):
@@ -23,6 +23,12 @@ def value(field: dict):
         columns = field.get("columns") or {}
         return [{key: 1 if str(column).find("number") >= 0 else "x" for key, column in columns.items()}]
     return SAMPLE.get(field["type"], "made before the upgrade")
+
+
+def answers(form: dict) -> dict:
+    """What has to be filled in to move on. The oldest samples wait for a toggle."""
+    return {f["name"]: value(f) for f in form["fields"]
+            if not f.get("disabled") and (f.get("required") or f["type"] == "toggle")}
 
 
 def main(module: str, username: str, password: str):
@@ -40,12 +46,14 @@ def main(module: str, username: str, password: str):
             made.append(response.json()["instance_id"])
         form = client.get(f"/forms/{made[1]}", headers=headers)
         form.raise_for_status()
-        fields = {f["name"]: value(f) for f in form.json()["fields"] if f.get("required") and not f.get("disabled")}
         actions = [a["key"] for a in form.json()["actions"] if a["key"] != "save"]
         response = client.post(
-            f"/workflows/{made[1]}/action", headers=headers, json={"action": actions[0], "field_values": fields}
+            f"/workflows/{made[1]}/action", headers=headers, json={"action": actions[0], "field_values": answers(form.json())}
         )
         response.raise_for_status()
+        sent = client.get(f"/workflows/{made[1]}", headers=headers).json()["current_status"]
+        first = client.get(f"/workflows/{made[0]}", headers=headers).json()["current_status"]
+        assert sent != first, f"the action did not move the case on from {first}"
         cases = {i: client.get(f"/workflows/{i}", headers=headers).json() for i in made}
         print("MADE " + json.dumps({
             str(i): {"status": c["current_status"], "data": c["form_data"]} for i, c in cases.items()

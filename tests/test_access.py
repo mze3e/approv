@@ -316,6 +316,7 @@ ENDPOINTS = {
     ("put", "/admin/lists"): (ADMINS, {"name": "n", "items": []}),
     ("get", "/tasks/history"): (EVERYONE, None),
     ("get", "/tasks/all"): (ADMINS, None),
+    ("get", "/tasks/open"): (ADMINS, None),
     ("get", "/admin/workflow-definitions"): (EVERYONE, None),
     ("post", "/admin/workflow-definitions"): (ADMINS, {"name": "n", "workflow_yaml": "x", "form_yaml": "x"}),
     ("get", "/admin/workflow-definitions/{wf_def_id}"): (ADMINS, None),

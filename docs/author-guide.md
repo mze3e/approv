@@ -34,20 +34,30 @@ rules), edit the YAML on **Workflow Admin**.
 
 Publishing makes a new version. Cases already running finish on the version they
 started with, so a change never strands them, and also never reaches them. To
-move a case to the new rules, reject it and start again.
+move a case to the new rules, reject it (or cancel it, as its starter or an
+administrator) and start again.
 
-Deactivating a workflow stops new cases; running ones continue.
+Deactivating a workflow stops new cases; running ones continue, except that one
+which reaches a deactivated sub-workflow cannot go on until it is active again.
 
 ## Testing before you publish
 
-- Walk each branch: under and over every limit, reject, send back.
+The Designer's test run follows the forward path and does not call agents:
+
+- Walk each limit: under it and over it.
 - Leave optional fields empty and see which way the case goes.
-- Check that the person who starts it cannot approve it.
-- For agent steps, try a file or text that tells the model what to answer, and
-  keep `review` on until you have seen enough real results to trust `auto`.
+
+Check these on the published workflow, before telling people about it:
+
+- Reject and send back each work.
+- The person who starts it cannot approve it.
+- For agent steps, try a file or text that tells the model what to answer. Leave
+  `auto` unset, so that the `review` roles check every result, until you have
+  seen enough real ones.
 
 ## Data people type
 
 Everything in the form is visible to everyone who can see the case. Do not ask
-for passwords or anything you would not want in a backup. `hidden:` changes the
-layout only. Set a retention limit for workflows that collect personal data.
+for passwords or anything you would not want in a backup. `hidden:` leaves a
+field off a step's page and ignores changes to it there, including through the
+API, but does not keep its value secret. Set a retention limit for workflows that collect personal data.

@@ -26,7 +26,7 @@ things in and what to watch.
   any address the server reaches, and can read every case.
 - Use a workflow role where someone approves for one workflow only.
 - Disable an account when someone leaves. It takes effect on their next click.
-  Reassign their open tasks from **Pending Items**.
+  Then pass on what they held: **Pending Items → Pass on anyone's task**.
 
 ## Looking after it
 
@@ -39,7 +39,8 @@ things in and what to watch.
 `GET /health` on the API answers without signing in. `unconfirmed: true` means a
 save has not reached `APPROV_REMOTE` yet.
 
-Once a month, restore a backup on another machine or run `approv drill`.
+Once a month, restore a backup on another machine or run
+`approv drill /some/folder` against the backup.
 
 ## Upgrading
 
@@ -59,8 +60,9 @@ few hundred people through a working day. If many act in the same minute, their
 saves queue and each waits its turn; none is lost. `tests/load/run.py` measures
 this on your own hardware. A remote copy adds its upload time to each save.
 
-Everything current is held in memory as well as on disk. Retention rules and a
-shorter `APPROV_HISTORY_DAYS` keep both small.
+Everything current is held in memory as well as on disk, and retention rules
+keep it small. `APPROV_HISTORY_DAYS` only limits how much past history stays on
+disk.
 
 ## When something is wrong
 
