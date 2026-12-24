@@ -51,5 +51,14 @@ class FormSubmission(BaseModel):
 class UserContext(BaseModel):
     user_id: int
     username: str
-    roles: list[str]
+    roles: list[str]  # held for every workflow
     permissions: list[str] = []
+    workflow_roles: dict[int, list[str]] = {}  # held for one workflow only
+    workflow_permissions: dict[int, list[str]] = {}
+
+    def roles_for(self, wf_def_id: int) -> list[str]:
+        extra = [r for r in self.workflow_roles.get(wf_def_id, []) if r not in self.roles]
+        return self.roles + extra
+
+    def permissions_for(self, wf_def_id: int) -> list[str]:
+        return self.permissions + self.workflow_permissions.get(wf_def_id, [])

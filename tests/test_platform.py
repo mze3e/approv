@@ -256,3 +256,10 @@ def test_api_address_for_each_listen_address(host, url):
 def test_missing_value_still_matches_a_list_holding_null():
     assert evaluate_condition("InList", None, [None, "pending"])
     assert not evaluate_condition("GreaterThan", None, 1)
+
+
+def test_a_retry_that_outlives_shutdown_does_nothing():
+    from approv.api.main import flush
+    from approv.db import Database
+
+    flush(Database())  # a closed database: no error

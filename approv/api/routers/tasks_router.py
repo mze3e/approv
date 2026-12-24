@@ -25,7 +25,7 @@ def get_pending_tasks(
 ):
     """Get workflow instances that are waiting for the current user."""
     rows = db.execute_read(
-        """SELECT wi.instance_id, wd.name as wf_def_name, wi.current_status,
+        """SELECT wi.instance_id, wi.wf_def_id, wd.name as wf_def_name, wi.current_status,
                   wi.assigned_role, wi.started_by as starter_id, u.username as started_by,
                   wi.created_at, wi.updated_at, wi.completed_at, wd.workflow_yaml
            FROM workflow_instances wi

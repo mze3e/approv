@@ -10,7 +10,7 @@ import json
 import logging
 from datetime import datetime
 
-from approv.access import can_act, step_config as get_step
+from approv.access import can_act, self_approval_allowed, step_config as get_step
 
 from approv.models import AuditEntry, WorkflowState
 from approv.steps import STEP_REGISTRY
@@ -70,7 +70,7 @@ class WorkflowEngine:
         step = get_step(self.config, self.current_status)
         if not step.get("require_user_action", False):
             raise ValueError(f"Step '{self.current_status}' is not waiting for a user")
-        if not can_act(step, user_roles, is_starter):
+        if not can_act(step, user_roles, is_starter, self_approval_allowed(self.config, step)):
             raise PermissionError(f"You do not have permission for step '{self.current_status}'")
 
         actions = self.form_config.get("form", {}).get("actions", {})

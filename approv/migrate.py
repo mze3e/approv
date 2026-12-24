@@ -6,6 +6,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
+from approv import audit
 from approv.access import ADMIN_ROLE
 from approv.db import ID_COLUMNS, TABLES, Database
 
@@ -28,7 +29,7 @@ def read_sqlite(path: str | Path) -> dict[str, list[dict]]:
         if check != "ok" or missing:
             raise ValueError(f"Not a usable ApproV database (missing: {sorted(missing)})")
         data = {
-            table: [dict(r) for r in source.execute(f"SELECT * FROM {table}")]
+            table: [dict(r) for r in source.execute(f"SELECT * FROM {table} ORDER BY rowid")]
             for table in OLD_TABLES
         }
     except sqlite3.DatabaseError as e:
@@ -58,6 +59,8 @@ def import_sqlite(db: Database, path: str | Path) -> dict[str, int]:
             keys = [key] if isinstance(key, str) else key
             for row in tx.read(f"SELECT {', '.join(keys)} FROM {table}"):
                 tx.delete(table, [row[k] for k in keys])
+        if tx.get("settings", audit.HEAD):
+            tx.delete("settings", audit.HEAD)
         for table in OLD_TABLES:
             columns = TABLES[table][0]
             for row in data[table]:

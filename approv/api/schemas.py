@@ -6,11 +6,41 @@ from pydantic import BaseModel
 from typing import Any, Optional
 
 
+class WorkflowRole(BaseModel):
+    role_id: int
+    wf_def_id: int
+
+
+class WorkflowRolesRequest(BaseModel):
+    assignments: list[WorkflowRole]
+
+
+class RoleMappingRequest(BaseModel):
+    value: str
+    role_id: int
+    wf_def_id: int = 0  # 0: every workflow
+
+
+class RoleMapping(RoleMappingRequest):
+    mapping_id: int
+
+
+class AccessExplanation(BaseModel):
+    username: str
+    can_view: bool
+    can_act: bool
+    reasons: list[str]
+
+
 # --- Auth ---
 
 class LoginRequest(BaseModel):
     username: str
     password: str
+
+
+class SsoRequest(BaseModel):
+    id_token: str
 
 
 class UserInfo(BaseModel):
@@ -19,6 +49,8 @@ class UserInfo(BaseModel):
     email: str | None = None
     roles: list[str]
     permissions: list[str] = []
+    auth_source: str = "local"
+    workflow_roles: list[WorkflowRole] = []
 
 
 class LoginResponse(BaseModel):

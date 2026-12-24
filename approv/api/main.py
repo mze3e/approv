@@ -38,13 +38,19 @@ def maintain(db: Database) -> None:
             logger.info("Backup %s written to %s", db.backup(destination), destination)
 
 
+def flush(db: Database) -> None:
+    with maintenance_lock:
+        if db.is_open:
+            db.flush()
+
+
 async def retry_copy(db: Database):
     """After a failed upload, keep trying so the copy catches up without another save."""
     while True:
         await asyncio.sleep(30)
         if db.unconfirmed:
             try:
-                await asyncio.to_thread(db.flush)
+                await asyncio.to_thread(flush, db)
             except Exception:
                 logger.warning("Still cannot copy to storage", exc_info=True)
 

@@ -87,11 +87,12 @@ def start_workflow(
     seed_data = json.loads(wf_def["seed_data_json"]) if wf_def["seed_data_json"] else {}
 
     start = step_config(workflow_config, "start")
-    if start.get("role") and not can_act(start, current_user.roles, False):
+    roles = current_user.roles_for(req.wf_def_id)
+    if start.get("role") and not can_act(start, roles, False):
         raise HTTPException(status_code=403, detail="Your role cannot start this workflow")
 
     engine = WorkflowEngine(workflow_config, form_config, seed_data, [], "start")
-    role = engine.acting_role(start, current_user.roles)
+    role = engine.acting_role(start, roles)
     try:
         engine.initiate(current_user.username, role)
         engine.advance(current_user.username, role)
@@ -169,7 +170,8 @@ def _run_action(instance_id: int, req: ActionRequest, current_user: UserContext,
     # Accept only fields that this user may edit. Clients also send read-only
     # fields back, so those are dropped rather than refused.
     builder = FormSpecBuilder(form_config)
-    values = builder.editable_values(req.field_values, current_user.roles)
+    roles = current_user.roles_for(instance["wf_def_id"])
+    values = builder.editable_values(req.field_values, roles)
 
     rules_path = settings.validation_rules_path()
     if rules_path.exists():
@@ -186,7 +188,7 @@ def _run_action(instance_id: int, req: ActionRequest, current_user: UserContext,
 
     try:
         state = engine.process_action(
-            user_roles=current_user.roles,
+            user_roles=roles,
             username=current_user.username,
             is_starter=instance["started_by"] == current_user.user_id,
             form_data=values,

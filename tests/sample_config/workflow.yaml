@@ -1,4 +1,6 @@
 description: "Nuclear Strike Workflow"
+# The tests below also act on their own cases.
+allow_self_approval: true
 workflow:
   start:
     class: Start
