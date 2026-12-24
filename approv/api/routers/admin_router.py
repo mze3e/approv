@@ -9,11 +9,13 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 
-from approv import audit, sso
-from approv.access import can_act_on_instance, view_reasons
+from approv import audit, definition, sso, templates
+from approv.access import actionable_tasks, view_reasons
 from approv.api.dependencies import get_current_user, get_db, load_context, require_admin
 from approv.api.schemas import (
     AccessExplanation,
+    JobItem,
+    TemplateItem,
     RoleMapping,
     RoleMappingRequest,
     WorkflowRolesRequest,
@@ -28,7 +30,8 @@ from approv.api.schemas import (
     WorkflowDefinitionUpdateRequest,
 )
 from approv.access import ADMIN_ROLE
-from approv.db import Database, create_user as create_user_row
+from approv.db import Database, create_user as create_user_row, now
+from approv.engine import SERVICES, Case, current_version
 from approv.passwords import hash_password, password_problem
 from approv.models import UserContext
 
@@ -41,42 +44,16 @@ def _check_password(password: str):
         raise HTTPException(status_code=422, detail=problem)
 
 
-def _check_definition(workflow_yaml: str | None, form_yaml: str | None) -> dict | None:
-    """Reject definitions that cannot run. Returns the parsed workflow steps."""
-    steps = None
+def _check_definition(workflow_yaml: str, form_yaml: str | None) -> None:
+    """Reject definitions that cannot run."""
     try:
         if form_yaml is not None:
             form = yaml.safe_load(form_yaml)
             if not isinstance(form, dict) or not isinstance(form.get("form"), dict):
                 raise ValueError("Form YAML needs a 'form' section")
-        if workflow_yaml is not None:
-            config = yaml.safe_load(workflow_yaml)
-            steps = config.get("workflow") if isinstance(config, dict) else None
-            if not isinstance(steps, dict) or "start" not in steps:
-                raise ValueError("Workflow YAML needs a 'workflow' section with a 'start' step")
-            _check_flag(config, "The workflow")
-            for name, step in steps.items():
-                if not isinstance(step, dict) or "class" not in step:
-                    raise ValueError(f"Step '{name}' needs a class")
-                _check_flag(step, f"Step '{name}'")
-                roles = step.get("role")
-                if roles is None:
-                    roles = []
-                if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
-                    raise ValueError(f"Step '{name}' needs 'role' to be a list of role names")
-                target = step.get("on_reject")
-                if target is not None and not isinstance(target, str):
-                    raise ValueError(f"Step '{name}' needs 'on_reject' to be a step name")
-                if target and target != "stop" and target not in steps:
-                    raise ValueError(f"Step '{name}' rejects to unknown step '{target}'")
+        definition.load(workflow_yaml, form_yaml)
     except (yaml.YAMLError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e))
-    return steps
-
-
-def _check_flag(settings: dict, where: str):
-    if not isinstance(settings.get("allow_self_approval", False), bool):
-        raise ValueError(f"{where} needs 'allow_self_approval' to be true or false")
 
 
 def _check_local(user: dict):
@@ -175,6 +152,7 @@ def create_workflow_definition(
     _check_definition(req.workflow_yaml, req.form_yaml)
     with db.transaction() as tx:
         wf_def_id = tx.insert("workflow_definitions", req.model_dump())
+        current_version(tx, wf_def_id, current_user.user_id)
     return WorkflowDefinitionResponse(wf_def_id=wf_def_id, name=req.name, description=req.description)
 
 
@@ -185,11 +163,11 @@ def update_workflow_definition(
     current_user: UserContext = Depends(require_admin),
     db: Database = Depends(get_db),
 ):
+    """Save a definition. A changed workflow or form becomes a new version;
+    cases already running stay on the one they started with."""
     existing = db.execute_read_one("SELECT * FROM workflow_definitions WHERE wf_def_id = ?", (wf_def_id,))
     if not existing:
         raise HTTPException(status_code=404, detail="Workflow definition not found")
-
-    steps = _check_definition(req.workflow_yaml, req.form_yaml)
 
     changes = {
         field: value
@@ -198,24 +176,116 @@ def update_workflow_definition(
     }
     if req.is_active is not None:
         changes["is_active"] = 1 if req.is_active else 0
+    if req.workflow_yaml is not None or req.form_yaml is not None:
+        merged = {**existing, **changes}
+        _check_definition(merged["workflow_yaml"], merged["form_yaml"])
 
     if changes:
-        # The check and the change share a transaction, so no case can move in between.
         with db.transaction() as tx:
-            if steps is not None:
-                # Open cases must still find the step they are waiting on.
-                waiting = tx.read(
-                    "SELECT DISTINCT current_status FROM workflow_instances "
-                    "WHERE wf_def_id = ? AND completed_at IS NULL",
-                    (wf_def_id,),
-                )
-                missing = sorted({r["current_status"] for r in waiting} - set(steps) - {"stop"})
-                if missing:
-                    raise HTTPException(status_code=409, detail=f"Open workflows are waiting on removed steps: {missing}")
             tx.update("workflow_definitions", wf_def_id, changes)
+            if {"workflow_yaml", "form_yaml", "seed_data_json"} & set(changes):
+                current_version(tx, wf_def_id, current_user.user_id)
 
-    updated = db.execute_read_one("SELECT wf_def_id, name, description, is_active FROM workflow_definitions WHERE wf_def_id = ?", (wf_def_id,))
+    updated = db.execute_read_one(
+        "SELECT wf_def_id, name, description, is_active FROM workflow_definitions WHERE wf_def_id = ?",
+        (wf_def_id,),
+    )
     return WorkflowDefinitionResponse(**updated)
+
+
+# --- Templates ---
+
+
+@router.get("/templates", response_model=list[TemplateItem])
+def list_templates(
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    names = {r["name"] for r in db.execute_read("SELECT name FROM workflow_definitions")}
+    return [
+        TemplateItem(key=t["key"], name=t["name"], description=t["description"], installed=t["name"] in names)
+        for t in templates.all_templates()
+    ]
+
+
+@router.post("/templates/{key}", response_model=WorkflowDefinitionResponse)
+def install_template(
+    key: str,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Add a shipped workflow, and the roles it needs, to this installation."""
+    template = next((t for t in templates.all_templates() if t["key"] == key), None)
+    if not template:
+        raise HTTPException(status_code=404, detail="No such template")
+    with db.transaction() as tx:
+        wf_def_id = templates.install(tx, template, current_user.user_id)
+    return WorkflowDefinitionResponse(
+        wf_def_id=wf_def_id, name=template["name"], description=template["description"]
+    )
+
+
+# --- Jobs ---
+
+
+@router.get("/jobs", response_model=list[JobItem])
+def list_jobs(
+    status: str = "failed",
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Timers, reminders and service calls, by status."""
+    return db.execute_read(
+        """SELECT j.job_id, j.instance_id, wd.name AS wf_def_name, j.step, j.kind, j.status,
+                  j.attempts, j.run_at, j.last_error
+           FROM jobs j
+           JOIN workflow_instances wi ON wi.instance_id = j.instance_id
+           JOIN workflow_definitions wd ON wd.wf_def_id = wi.wf_def_id
+           WHERE j.status = ? ORDER BY j.job_id DESC LIMIT 200""",
+        (status,),
+    )
+
+
+def _failed_job(tx, job_id: int) -> dict:
+    job = tx.get("jobs", job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="No such job")
+    if job["status"] != "failed":
+        raise HTTPException(status_code=409, detail="Only a failed job can be retried or skipped")
+    return job
+
+
+@router.post("/jobs/{job_id}/retry")
+def retry_job(
+    job_id: int,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    with db.transaction() as tx:
+        _failed_job(tx, job_id)
+        tx.update("jobs", job_id, {"status": "pending", "attempts": 0, "run_at": now()})
+    return {"message": "The job will run again"}
+
+
+@router.post("/jobs/{job_id}/skip")
+def skip_job(
+    job_id: int,
+    current_user: UserContext = Depends(require_admin),
+    db: Database = Depends(get_db),
+):
+    """Carry the case on as if the step had succeeded."""
+    try:
+        with db.transaction() as tx:
+            job = _failed_job(tx, job_id)
+            tx.update("jobs", job_id, {"status": "skipped"})
+            # Reminders and escalations move nothing, so skipping them ends there.
+            if job["kind"] in (*SERVICES, "timer"):
+                Case(tx, job["instance_id"], current_user.user_id, ADMIN_ROLE).job_succeeded(
+                    job, note="Step skipped by an administrator"
+                )
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"message": "Skipped"}
 
 
 # --- Users ---
@@ -360,8 +430,7 @@ def explain_access(
 ):
     """Why a person can, or cannot, see a case."""
     instance = db.execute_read_one(
-        """SELECT wi.*, wd.workflow_yaml FROM workflow_instances wi
-           JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id WHERE wi.instance_id = ?""",
+        "SELECT * FROM workflow_instances WHERE instance_id = ?",
         (instance_id,),
     )
     user = db.execute_read_one("SELECT user_id, username, is_active FROM users WHERE user_id = ?", (user_id,))
@@ -372,11 +441,10 @@ def explain_access(
             username=user["username"], can_view=False, can_act=False, reasons=["The account is disabled"]
         )
     context = load_context(db, user_id, user["username"])
-    config = yaml.safe_load(instance["workflow_yaml"])
-    reasons = view_reasons(db, config, instance, context)
+    reasons = view_reasons(db, instance, context)
     return AccessExplanation(
         username=user["username"], can_view=bool(reasons),
-        can_act=can_act_on_instance(config, instance, context), reasons=reasons,
+        can_act=bool(actionable_tasks(db.execute_read, instance, context)), reasons=reasons,
     )
 
 

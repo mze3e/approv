@@ -1,0 +1,16 @@
+form:
+  fields:
+    status: {title: Status, type: text_input, editable: false}
+    leave_type: {title: Type of leave, type: selectbox, options: [Annual, Sick, Unpaid, Other]}
+    first_day: {title: First day, type: date_input}
+    days: {title: Working days, type: number_input}
+    reason: {title: Reason, type: text_area}
+    comments: {title: Comments, type: text_area}
+  actions:
+    save: {title: Save}
+    submit: {title: Submit}
+    approve: {title: Approve}
+    send_back: {title: Send back}
+    reject: {title: Reject}
+    record: {title: Leave recorded}
+  permissions: {}

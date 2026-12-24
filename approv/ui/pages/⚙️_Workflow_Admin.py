@@ -33,7 +33,7 @@ except Exception as e:
     st.error(f"Failed to load definitions: {e}")
     definitions = []
 
-tab_edit, tab_create = st.tabs(["Edit Existing", "Create New"])
+tab_edit, tab_create, tab_templates, tab_jobs = st.tabs(["Edit Existing", "Create New", "Templates", "Jobs"])
 
 with tab_edit:
     if not definitions:
@@ -49,6 +49,7 @@ with tab_edit:
             st.error(f"Failed to load definition: {e}")
             st.stop()
 
+        st.caption("Saving a changed workflow or form makes a new version. Running cases keep theirs.")
         st.subheader("Workflow YAML")
         workflow_yaml = st.text_area(
             "workflow.yaml",
@@ -120,3 +121,45 @@ with tab_create:
                     st.rerun()
                 except Exception as e:
                     st.error(f"Creation failed: {e}")
+
+with tab_templates:
+    try:
+        shipped = client.get_templates()
+    except Exception as e:
+        st.error(f"Failed to load templates: {e}")
+        shipped = []
+    for template in shipped:
+        col1, col2 = st.columns([5, 1])
+        col1.write(f"**{template['name']}**: {template['description']}")
+        if template["installed"]:
+            col2.caption("Installed")
+        elif col2.button("Install", key=f"install_{template['key']}"):
+            try:
+                client.install_template(template["key"])
+                st.rerun()
+            except Exception as e:
+                st.error(f"Install failed: {e}")
+
+with tab_jobs:
+    st.caption("Timers, reminders and calls to other services.")
+    shown = st.selectbox("Show", ["failed", "pending", "done", "skipped", "cancelled"])
+    try:
+        jobs = client.get_jobs(shown)
+    except Exception as e:
+        st.error(f"Failed to load jobs: {e}")
+        jobs = []
+    if not jobs:
+        st.info(f"No {shown} jobs.")
+    for job in jobs:
+        with st.container(border=True):
+            st.write(f"Case #{job['instance_id']} · {job['wf_def_name']} · step `{job['step']}` · {job['kind']}")
+            st.caption(f"Attempts: {job['attempts']}. Run at {job.get('run_at') or '-'} UTC. {job.get('last_error') or ''}")
+            if shown == "failed":
+                col1, col2 = st.columns(2)
+                for column, label, call in ((col1, "Retry", client.retry_job), (col2, "Skip", client.skip_job)):
+                    if column.button(label, key=f"{label}_{job['job_id']}"):
+                        try:
+                            call(job["job_id"])
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"{label} failed: {e}")

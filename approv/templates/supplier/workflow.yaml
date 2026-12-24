@@ -1,0 +1,70 @@
+format: 2
+name: "Supplier onboarding"
+description: "Legal, Finance and (for data processors) Security check in parallel"
+roles:
+  APPROVER: Approves requests
+  FINANCE: Approves large amounts
+  LEGAL: Checks contracts
+  SECURITY: Checks data security
+start:
+  next: request
+steps:
+  request:
+    type: task
+    title: Describe the supplier
+    assign: starter
+    actions:
+      submit: checks
+  checks:
+    type: parallel
+    branches: [legal, finance, needs_security]
+    next: final
+  legal:
+    type: task
+    title: Legal check
+    roles: [LEGAL]
+    fields: []
+    due: 5wd
+    remind_after: 3wd
+    actions:
+      approve: join
+      reject: rejected
+  finance:
+    type: task
+    title: Finance check
+    roles: [FINANCE]
+    fields: []
+    due: 5wd
+    actions:
+      approve: join
+      reject: rejected
+  needs_security:
+    type: decision
+    routes:
+      # Anything but a clear "no" is checked.
+      - {if: "handles_data == 'No'", to: join, label: No personal data}
+      - {to: security, label: Handles personal data}
+  security:
+    type: task
+    title: Security check
+    roles: [SECURITY]
+    fields: []
+    due: 5wd
+    actions:
+      approve: join
+      reject: rejected
+  final:
+    type: task
+    title: Final approval
+    roles: [APPROVER]
+    fields: []
+    due: 2wd
+    actions:
+      approve: approved
+      reject: rejected
+  approved:
+    type: end
+    outcome: approved
+  rejected:
+    type: end
+    outcome: rejected

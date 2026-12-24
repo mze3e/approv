@@ -41,7 +41,7 @@ class FormSpecBuilder:
             field_spec = self._build_field_spec(field_name, field_config, form_data, user_roles)
             fields.append(field_spec)
 
-        actions = self._build_actions(current_status)
+        actions = []  # they depend on the viewer's task
 
         return FormSpec(
             instance_id=instance_id,
@@ -127,7 +127,7 @@ class FormSpecBuilder:
         elif field_type == "multiselect":
             return []
         elif field_type == "number_input":
-            return 0.0
+            return None  # unanswered is not zero
         elif field_type == "date_input":
             return date.today().isoformat()
         elif field_type == "time_input":
@@ -148,15 +148,6 @@ class FormSpecBuilder:
         if rule:
             return {"regex": rule.get("regex", ""), "description": rule.get("description", "")}
         return None
-
-    def _build_actions(self, current_status: str) -> list[dict[str, str]]:
-        """Build list of available actions based on current status."""
-        if current_status in ("start", "stop"):
-            return []
-        return [
-            {"key": action_name, "title": action_config.get("title", action_name)}
-            for action_name, action_config in self.actions.items()
-        ]
 
     def get_field_validation_rules(self) -> dict[str, str]:
         """Extract field_name -> validation_rule_name mapping for server-side validation."""

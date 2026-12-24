@@ -14,7 +14,7 @@ from approv.cli import cli, local_url
 from approv.db import Database, db_manager
 from approv.migrate import import_sqlite, read_sqlite
 from approv.passwords import hash_password
-from approv.steps import evaluate_condition
+from approv.expr import evaluate
 
 
 def setup(client, caplog, **extra):
@@ -58,7 +58,9 @@ def test_new_install_completes_the_sample_approval(fresh_app, caplog, amount, ne
 
         assert act("requester", "save", item="Laptop", amount=amount) == "request"
         assert act("requester", "submit", item="Laptop", amount=amount) == "manager"
-        assert act("manager", "submit") == "manager"  # only Approve moves it on
+        response = client.post(f"/workflows/{case}/action", headers=people["manager"],
+                               json={"action": "submit", "field_values": {}})
+        assert response.status_code == 409  # only the step's own actions
         status = act("manager", "approve")
         if needs_finance:
             assert status == "finance"
@@ -254,8 +256,8 @@ def test_api_address_for_each_listen_address(host, url):
 
 
 def test_missing_value_still_matches_a_list_holding_null():
-    assert evaluate_condition("InList", None, [None, "pending"])
-    assert not evaluate_condition("GreaterThan", None, 1)
+    assert evaluate("x in [None, 'pending']", {})
+    assert not evaluate("x > 1", {})
 
 
 def test_a_retry_that_outlives_shutdown_does_nothing():

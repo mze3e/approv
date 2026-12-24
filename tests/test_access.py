@@ -201,9 +201,9 @@ def test_a_workflow_can_allow_self_approval(shipped, where):
     admin = shipped.login("admin")
     source = shipped.client.get("/admin/workflow-definitions/1", headers=admin).json()["workflow_yaml"]
     if where == "workflow":
-        changed = source.replace("workflow:\n", "allow_self_approval: true\nworkflow:\n", 1)
+        changed = "allow_self_approval: true\n" + source
     else:
-        changed = source.replace("    role: ['APPROVER']\n", "    role: ['APPROVER']\n    allow_self_approval: true\n")
+        changed = source.replace("    roles: [APPROVER]\n", "    roles: [APPROVER]\n    allow_self_approval: true\n")
     url = "/admin/workflow-definitions/1"
     assert shipped.client.put(url, headers=admin, json={"workflow_yaml": changed}).status_code == 200
     bad = changed.replace("allow_self_approval: true", "allow_self_approval: 'no'")
@@ -312,6 +312,13 @@ ENDPOINTS = {
     ("get", "/admin/audit/verify"): (ADMINS, None),
     ("post", "/admin/db/backup"): (ADMINS, None),
     ("get", "/admin/db/export"): (ADMINS, None),
+    ("get", "/admin/templates"): (ADMINS, None),
+    ("post", "/admin/templates/{key}"): (ADMINS, None),
+    ("get", "/admin/jobs"): (ADMINS, None),
+    ("post", "/admin/jobs/{job_id}/retry"): (ADMINS, None),
+    ("post", "/admin/jobs/{job_id}/skip"): (ADMINS, None),
+    # Last, because it ends the case the others look at.
+    ("post", "/workflows/{instance_id}/cancel"): (["requester", "admin"], None),
 }
 
 
@@ -338,7 +345,7 @@ def test_every_endpoint_against_every_role(shipped, caplog):
         "plain", "auditor", "scoped", "elsewhere") else name) for name in EVERYONE}
     wrong = []
     for (method, path), (allowed, body) in ENDPOINTS.items():
-        url = path.format(instance_id=case, wf_def_id=1, user_id=users["plain"], mapping_id=999)
+        url = path.format(instance_id=case, wf_def_id=1, user_id=users["plain"], mapping_id=999, job_id=999, key="nothing")
         params = {"user_id": users["plain"]} if "access" in path else None
         for who in ["anonymous", *EVERYONE]:
             with caplog.at_level(logging.CRITICAL):

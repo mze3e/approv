@@ -8,7 +8,7 @@ from pathlib import Path
 
 from approv import audit
 from approv.access import ADMIN_ROLE
-from approv.db import ID_COLUMNS, TABLES, Database
+from approv.db import ID_COLUMNS, TABLES, Database, adopt_cases
 
 OLD_TABLES = [
     "users", "roles", "user_roles", "permissions", "role_permissions",
@@ -70,6 +70,7 @@ def import_sqlite(db: Database, path: str | Path) -> dict[str, int]:
             if table in ID_COLUMNS:
                 highest = max((row[ID_COLUMNS[table]] for row in data[table]), default=0)
                 tx.set_counter(table, highest)
+        adopt_cases(tx)
     return {table: len(rows) for table, rows in data.items()}
 
 

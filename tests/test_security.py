@@ -123,7 +123,7 @@ def test_viewer_who_cannot_act_gets_a_read_only_form(api, people):
     assert all(f["disabled"] for f in spec["fields"])
 
 
-def test_definition_edit_cannot_strand_open_cases(api, people):
+def test_definition_edit_does_not_strand_open_cases(api, people):
     case = api.start(people["analyst"])
     url = "/admin/workflow-definitions/1"
     source = api.client.get(url, headers=people["admin"]).json()["workflow_yaml"]
@@ -131,7 +131,7 @@ def test_definition_edit_cannot_strand_open_cases(api, people):
         "on_reject: workflow_aborted", "on_reject: stop"
     )
     response = api.client.put(url, headers=people["admin"], json={"workflow_yaml": broken})
-    assert response.status_code == 409, response.text
+    assert response.status_code == 422 and "unknown step" in response.text, response.text
     response = api.client.put(url, headers=people["admin"], json={"workflow_yaml": "not: [valid"})
     assert response.status_code == 422
     assert api.act(people["general"], case, "approve", general_confirmation=True).status_code == 200

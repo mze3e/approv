@@ -17,6 +17,7 @@ from approv.api.routers import (
     admin_router, auth_router, form_router, setup_router, tasks_router, workflow_router,
 )
 from approv.db import Database, db_manager, has_users, init_db, new_setup_code
+from approv.worker import Worker, recover
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,17 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(daily_maintenance(db_manager)),
             asyncio.create_task(retry_copy(db_manager)),
         ]
+        recover(db_manager)
+        # 0 turns the worker off; tests then run due jobs themselves.
+        interval = float(os.environ.get("APPROV_WORKER_SECONDS", "1"))
+        worker = Worker(db_manager, interval) if interval else None
+        if worker:
+            worker.start()
         try:
             yield
         finally:
+            if worker:
+                await asyncio.to_thread(worker.stop)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)

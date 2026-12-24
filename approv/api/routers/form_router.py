@@ -8,8 +8,8 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 
 from approv.api.dependencies import get_current_user, get_db
-from approv import settings
-from approv.access import can_act_on_instance, can_view
+from approv import definition, settings
+from approv.access import ADMIN_ROLE, actionable_tasks, can_view
 from approv.db import Database
 from approv.form_spec import FormSpecBuilder
 from approv.models import FormSpec, UserContext
@@ -21,6 +21,7 @@ router = APIRouter()
 @router.get("/{instance_id}", response_model=FormSpec)
 def get_form_spec(
     instance_id: int,
+    task_id: int | None = None,
     current_user: UserContext = Depends(get_current_user),
     db: Database = Depends(get_db),
 ):
@@ -30,17 +31,15 @@ def get_form_spec(
     This is everything the Streamlit client needs to render the form.
     """
     instance = db.execute_read_one(
-        """SELECT wi.*, wd.form_yaml, wd.workflow_yaml
+        """SELECT wi.*, v.form_yaml, v.workflow_yaml
            FROM workflow_instances wi
-           JOIN workflow_definitions wd ON wi.wf_def_id = wd.wf_def_id
+           JOIN workflow_versions v ON v.version_id = wi.version_id
            WHERE wi.instance_id = ?""",
         (instance_id,),
     )
     if not instance:
         raise HTTPException(status_code=404, detail="Workflow instance not found")
-
-    workflow_config = yaml.safe_load(instance["workflow_yaml"])
-    if not can_view(db, workflow_config, instance, current_user):
+    if not can_view(db, instance, current_user):
         raise HTTPException(status_code=403, detail="You do not have access to this workflow")
 
     form_config = yaml.safe_load(instance["form_yaml"])
@@ -60,9 +59,31 @@ def get_form_spec(
         instance_id=instance_id,
     )
 
-    if not can_act_on_instance(workflow_config, instance, current_user):
-        spec.actions = []
+    spec.can_cancel = not instance["completed_at"] and (
+        instance["started_by"] == current_user.user_id or ADMIN_ROLE in current_user.roles
+    )
+    mine = actionable_tasks(db.execute_read, instance, current_user)
+    # One person can hold several tasks in a case; show the one they opened.
+    if task_id is not None:
+        mine = [t for t in mine if t["task_id"] == task_id]
+        if not mine:
+            raise HTTPException(status_code=409, detail="That task is no longer open for you")
+    if not mine:
         for field in spec.fields:
             field.disabled = True
+        return spec
 
+    task = mine[0]
+    step = definition.load(instance["workflow_yaml"], instance["form_yaml"])["steps"][task["step"]]
+    for field in spec.fields:
+        if not definition.editable(step, {field.name: True}):
+            field.disabled = True
+    titles = form_config.get("form", {}).get("actions", {})
+    spec.task_id = task["task_id"]
+    spec.step_title = step.get("title") or task["step"]
+    spec.due_at = task["due_at"]
+    spec.actions = [
+        {"key": key, "title": (titles.get(key) or {}).get("title") or key.replace("_", " ").capitalize()}
+        for key in ["save", *step["actions"]]
+    ]
     return spec

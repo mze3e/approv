@@ -68,12 +68,16 @@ class WorkflowCreateRequest(BaseModel):
 class ActionRequest(BaseModel):
     action: str
     field_values: dict[str, Any]
+    task_id: int | None = None  # needed only with more than one task on a case
 
 
 class WorkflowInstanceResponse(BaseModel):
     instance_id: int
     wf_def_name: str | None = None
     current_status: str
+    status: str | None = None  # running, completed, cancelled or failed
+    outcome: str | None = None
+    version: int | None = None
     form_data: dict[str, Any]
     audit_trail: list[dict[str, Any]]
     assigned_role: str | None = None
@@ -85,6 +89,9 @@ class WorkflowInstanceResponse(BaseModel):
 
 class TaskItem(BaseModel):
     instance_id: int
+    task_id: int | None = None
+    step: str | None = None
+    due_at: str | None = None
     wf_def_name: str
     current_status: str
     assigned_role: str | None = None
@@ -95,6 +102,25 @@ class TaskItem(BaseModel):
 
 
 # --- Admin ---
+
+
+class JobItem(BaseModel):
+    job_id: int
+    instance_id: int
+    wf_def_name: str
+    step: str
+    kind: str
+    status: str
+    attempts: int
+    run_at: str | None = None
+    last_error: str | None = None
+
+
+class TemplateItem(BaseModel):
+    key: str
+    name: str
+    description: str = ""
+    installed: bool
 
 class WorkflowDefinitionResponse(BaseModel):
     wf_def_id: int

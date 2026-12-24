@@ -1,57 +1,51 @@
-"""Who may view or act on a workflow instance."""
+"""Who may view or act on a workflow case."""
 
 from __future__ import annotations
+
+import json
 
 ADMIN_ROLE = "ADMIN"
 AUDIT_PERMISSION = "access_audit_logs"
 
 
-def step_config(workflow_config: dict, status: str) -> dict:
-    return workflow_config.get("workflow", {}).get(status) or {}
+def can_do_task(task: dict, wf_def_id: int, started_by: int, user) -> bool:
+    """A task for a person is theirs; a task for roles is open to their holders.
 
-
-def self_approval_allowed(workflow_config: dict, step: dict) -> bool:
-    """Whether the person who started a case may act on a step that names roles."""
-    return step.get("allow_self_approval", workflow_config.get("allow_self_approval", False)) is True
-
-
-def can_act(step: dict, user_roles: list[str], is_starter: bool, allow_self: bool = False) -> bool:
-    """A step with roles accepts any of them; without roles, only the starter.
-
-    The starter cannot act on a step with roles unless ``allow_self`` is set.
+    The starter cannot take a task for roles unless the step allows it.
     """
-    roles = step.get("role")
-    if roles is None:
-        roles = []
-    if not isinstance(roles, list):
-        return False  # malformed: nobody may act until the definition is fixed
+    roles = json.loads(task["roles_json"] or "[]")
     if roles:
-        if is_starter and not allow_self:
-            return False
-        return any(role in roles for role in user_roles)
-    return is_starter
+        if started_by == user.user_id and not task["allow_self"]:
+            if task["assignee_id"] != user.user_id:
+                return False
+        if any(role in roles for role in user.roles_for(wf_def_id)):
+            return True
+    return task["assignee_id"] == user.user_id
 
 
-def _waiting_step(workflow_config: dict, instance: dict) -> dict | None:
-    if instance.get("completed_at"):
-        return None
-    step = step_config(workflow_config, instance["current_status"])
-    return step if step.get("require_user_action", False) else None
-
-
-def can_act_on_instance(workflow_config: dict, instance: dict, user) -> bool:
-    step = _waiting_step(workflow_config, instance)
-    if step is None:
-        return False
-    return can_act(
-        step,
-        user.roles_for(instance["wf_def_id"]),
-        instance["started_by"] == user.user_id,
-        self_approval_allowed(workflow_config, step),
+def actionable_tasks(read, instance: dict, user) -> list[dict]:
+    """The open tasks of a case that ``user`` may act on. ``read`` runs a query."""
+    tasks = read(
+        "SELECT * FROM tasks WHERE instance_id = ? AND status = 'open' ORDER BY task_id",
+        (instance["instance_id"],),
     )
+    return [
+        t for t in tasks
+        if can_do_task(t, instance["wf_def_id"], instance["started_by"], user)
+        and not _already_approved(read, t, user.user_id)
+    ]
 
 
-def view_reasons(db, workflow_config: dict, instance: dict, user) -> list[str]:
+def _already_approved(read, task: dict, user_id: int) -> bool:
+    """Parallel approvals of one step must come from different people."""
+    return bool(read(
+        "SELECT 1 FROM tasks WHERE instance_id = ? AND activation = ? AND status = 'done' "
+        "AND completed_by = ? LIMIT 1",
+        (task["instance_id"], task["activation"], user_id),
+    ))
+
+
+def view_reasons(db, instance: dict, user) -> list[str]:
     """Why ``user`` may see ``instance``; empty if they may not."""
     wf_def_id = instance["wf_def_id"]
     reasons = []
@@ -62,8 +56,9 @@ def view_reasons(db, workflow_config: dict, instance: dict, user) -> list[str]:
         reasons.append(f"May read audit records {where}")
     if instance["started_by"] == user.user_id:
         reasons.append("Started this case")
-    if can_act_on_instance(workflow_config, instance, user):
-        roles = _waiting_step(workflow_config, instance).get("role") or []
+    mine = actionable_tasks(db.execute_read, instance, user)
+    if mine:
+        roles = {r for t in mine for r in json.loads(t["roles_json"] or "[]")}
         held = [r for r in user.roles_for(wf_def_id) if r in roles]
         described = [f"{r} ({'system-wide' if r in user.roles else 'this workflow'})" for r in held]
         reasons.append("Can act on it now" + (f" as {', '.join(described)}" if described else ""))
@@ -75,5 +70,5 @@ def view_reasons(db, workflow_config: dict, instance: dict, user) -> list[str]:
     return reasons
 
 
-def can_view(db, workflow_config: dict, instance: dict, user) -> bool:
-    return bool(view_reasons(db, workflow_config, instance, user))
+def can_view(db, instance: dict, user) -> bool:
+    return bool(view_reasons(db, instance, user))
