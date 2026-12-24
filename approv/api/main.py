@@ -13,8 +13,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from flashduck import FencedError, NotConfirmedError, UniqueError
 
+from approv import ops
 from approv.api.routers import (
-    admin_router, auth_router, form_router, setup_router, tasks_router, workflow_router,
+    admin_router, auth_router, form_router, reports_router, setup_router, tasks_router,
+    workflow_router,
 )
 from approv.db import Database, db_manager, has_users, init_db, new_setup_code
 from approv.worker import Worker, recover
@@ -29,14 +31,22 @@ maintenance_lock = threading.Lock()
 
 
 def maintain(db: Database) -> None:
-    """Keep the store small and, if asked, write a backup."""
+    """Apply retention rules and keep the store small."""
     with maintenance_lock:
         if not db.is_open:
             return
+        cleared = ops.apply_retention(db)
+        if cleared:
+            logger.info("Retention removed the data of %s cases", cleared)
         db.store.compact(keep_days=float(os.environ.get("APPROV_HISTORY_DAYS", "30")))
-        destination = os.environ.get("APPROV_BACKUP")
-        if destination:
-            logger.info("Backup %s written to %s", db.backup(destination), destination)
+
+
+def scheduled_backup(db: Database) -> None:
+    """Write a backup if one is owed."""
+    with maintenance_lock:
+        if db.is_open and ops.backup_due(db):
+            destination = os.environ["APPROV_BACKUP"]
+            logger.info("Backup %s written to %s", ops.backup(db, destination), destination)
 
 
 def flush(db: Database) -> None:
@@ -67,6 +77,17 @@ async def daily_maintenance(db: Database):
             logger.exception("Maintenance failed; will try again tomorrow")
 
 
+async def backups(db: Database):
+    delay = 60
+    while True:
+        await asyncio.sleep(delay)
+        delay = 600
+        try:
+            await asyncio.to_thread(scheduled_backup, db)
+        except Exception:
+            logger.exception("Backup failed; will try again")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db_manager.open()
@@ -85,6 +106,7 @@ async def lifespan(app: FastAPI):
         tasks = [
             asyncio.create_task(daily_maintenance(db_manager)),
             asyncio.create_task(retry_copy(db_manager)),
+            asyncio.create_task(backups(db_manager)),
         ]
         recover(db_manager)
         # 0 turns the worker off; tests then run due jobs themselves.
@@ -92,6 +114,7 @@ async def lifespan(app: FastAPI):
         worker = Worker(db_manager, interval) if interval else None
         if worker:
             worker.start()
+        app.state.worker = worker
         try:
             yield
         finally:
@@ -148,6 +171,7 @@ app.include_router(auth_router.router, prefix="/auth", tags=["Authentication"])
 app.include_router(workflow_router.router, prefix="/workflows", tags=["Workflows"])
 app.include_router(form_router.router, prefix="/forms", tags=["Forms"])
 app.include_router(tasks_router.router, prefix="/tasks", tags=["Tasks"])
+app.include_router(reports_router.router, prefix="/reports", tags=["Reports"])
 app.include_router(admin_router.router, prefix="/admin", tags=["Administration"])
 
 

@@ -34,6 +34,13 @@ def load(data_path: Path, digest: str, remote=None) -> bytes:
     return content
 
 
+def delete(data_path: Path, digest: str, remote=None) -> None:
+    """Remove a file here and in ``remote``."""
+    if remote is not None:
+        remote.delete(f"{FOLDER}/{digest}")
+    (data_path / FOLDER / digest).unlink(missing_ok=True)
+
+
 def copy_out(data_path: Path, remote) -> None:
     """Copy every file kept here that ``remote`` does not hold yet."""
     folder = data_path / FOLDER

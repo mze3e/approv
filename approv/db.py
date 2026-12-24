@@ -110,6 +110,15 @@ _USE_TABLES = {
     "lookup_lists": ({"name": TEXT, "items_json": TEXT}, "name", []),
 }
 
+# Added by migration 005, for reports and retention.
+_REPORT_COLUMNS = {"workflow_instances": {"purged_at": TIME}}
+_REPORT_TABLES = {
+    "reports": ({
+        "report_id": NUMBER, "name": TEXT, "description": TEXT, "sql": TEXT, "created_by": NUMBER,
+        "created_at": TIME, "updated_at": TIME,
+    }, "report_id", ["name"]),
+}
+
 _DEFINED = {
     **{
         name: ({**columns, **_NEW_COLUMNS.get(name, {}), **_ENGINE_COLUMNS.get(name, {})}, key, unique)
@@ -118,9 +127,10 @@ _DEFINED = {
     **_NEW_TABLES,
     **_ENGINE_TABLES,
     **_USE_TABLES,
+    **_REPORT_TABLES,
 }
 TABLES = {
-    name: ({**columns, **_USE_COLUMNS.get(name, {})}, key, unique)
+    name: ({**columns, **_USE_COLUMNS.get(name, {}), **_REPORT_COLUMNS.get(name, {})}, key, unique)
     for name, (columns, key, unique) in _DEFINED.items()
 }
 
@@ -130,7 +140,7 @@ ID_COLUMNS = {
     "workflow_definitions": "wf_def_id", "workflow_instances": "instance_id",
     "audit_trail": "audit_id", "role_mappings": "mapping_id",
     "workflow_versions": "version_id", "tasks": "task_id", "jobs": "job_id",
-    "delegations": "delegation_id", "attachments": "attachment_id",
+    "delegations": "delegation_id", "attachments": "attachment_id", "reports": "report_id",
 }
 
 
@@ -284,11 +294,20 @@ def _add_everyday_use(tx) -> None:
         tx.create_table(name, columns, key, unique)
 
 
+def _add_reports(tx) -> None:
+    for table, columns in _REPORT_COLUMNS.items():
+        for column, kind in columns.items():
+            tx.add_column(table, column, kind)
+    for name, (columns, key, unique) in _REPORT_TABLES.items():
+        tx.create_table(name, columns, key, unique)
+
+
 MIGRATIONS = [
     ("001_initial", _create_tables),
     ("002_access_and_audit_chain", _add_access_and_audit_chain),
     ("003_workflow_engine", _add_engine),
     ("004_everyday_use", _add_everyday_use),
+    ("005_reports_and_retention", _add_reports),
 ]
 
 

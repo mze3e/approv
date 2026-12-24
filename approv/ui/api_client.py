@@ -138,6 +138,43 @@ class ApprovClient:
         self._check(resp)
         return resp.json()
 
+    # --- Reports ---
+
+    def reports(self) -> dict:
+        return self._get("/reports")
+
+    def run_report(self, sql: str, as_of: str | None = None) -> dict:
+        return self._post("/reports/run", {"sql": sql, "as_of": as_of})
+
+    def export_report(self, sql: str, format: str, as_of: str | None = None) -> bytes:
+        body = {"sql": sql, "as_of": as_of, "format": format}
+        resp = requests.post(f"{self.base_url}/reports/run", headers=self._headers(), json=body)
+        self._check(resp)
+        return resp.content
+
+    def save_report(self, name: str, description: str, sql: str) -> dict:
+        return self._post("/reports", {"name": name, "description": description, "sql": sql})
+
+    def delete_report(self, report_id: int) -> dict:
+        return self._delete(f"/reports/{report_id}")
+
+    # --- Operations ---
+
+    def health(self) -> dict:
+        return self._get("/admin/health")
+
+    def restore_drill(self) -> dict:
+        return self._post("/admin/db/drill")
+
+    def retention(self) -> list:
+        return self._get("/admin/retention")
+
+    def preview_retention(self, wf_def_id: int, days: int) -> dict:
+        return self._get(f"/admin/retention/{wf_def_id}", {"days": days})
+
+    def set_retention(self, wf_def_id: int, days: int | None) -> dict:
+        return self._put(f"/admin/retention/{wf_def_id}", {"days": days})
+
     # --- Inbox ---
 
     def claim_task(self, task_id: int) -> dict:

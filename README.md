@@ -88,7 +88,8 @@ approv start
 | `APPROV_DATA` | Data folder (default `./approv-data`; `/data` in Docker) |
 | `APPROV_REMOTE` | Copy every save here: `s3://bucket/prefix` or a folder |
 | `APPROV_S3_ENDPOINT` | Address of an S3-compatible server, if not AWS |
-| `APPROV_BACKUP` | Folder or `s3://` URL for a daily backup and the **Back up now** button |
+| `APPROV_BACKUP` | Folder or `s3://` URL for scheduled backups and the **Back up now** button |
+| `APPROV_BACKUP_HOURS` | Hours between scheduled backups (default 24) |
 | `APPROV_HISTORY_DAYS` | Days of row history to keep (default 30). The audit trail is always kept |
 | `APPROV_ADMIN_PASSWORD` | Create the `admin` user with this password and skip the setup screen |
 | `APPROV_SECRET_KEY` | Token signing key. If unset, one is kept in the data folder |
@@ -108,6 +109,7 @@ With `APPROV_REMOTE` set, an action shows as saved only once its copy is there.
 ```bash
 approv backup /some/folder        # a copy of everything (ApproV stopped)
 approv restore /some/folder       # into an empty data folder; also a .zip or s3:// URL
+approv drill /some/folder         # check that it restores; touches nothing
 approv sql "SELECT * FROM workflow_instances"    # read-only SQL, any time
 ```
 
@@ -177,6 +179,37 @@ form:
 Lists for `list:NAME` are kept under Workflow Admin, Lists. A hidden field (`show_if`) counts as
 unanswered. A step's `fields:` names what may be changed there and `hidden:` what is left off the page;
 `hidden` is layout only, not a way to keep values secret.
+
+## Reports
+
+The **Reports** page shows where requests get stuck, how long cases take, what is
+overdue and who holds the work. You can look at any past date, write your own SQL,
+save it, and download any result as CSV or Parquet.
+
+Administrators see every workflow. Others need the `access_audit_logs` permission
+(the `REVIEWER` role), for all workflows or for one, and see only those.
+
+A query runs on a temporary copy of the cases you may see. It holds no passwords
+and cannot reach files or the network. It is stopped after 30 seconds. The page
+shows 2,000 rows; a download holds up to 200,000. Past dates come from the times
+recorded on cases and tasks; answers to forms are only available as they are now.
+
+## Health, backups and keeping data
+
+The **Health** page (administrators) shows storage, jobs, the audit check and
+backups, and lists anything that needs attention.
+
+With `APPROV_BACKUP` set, a backup is written on schedule. **Test restoring it**
+restores the latest one into a temporary folder and checks its files and audit
+trail. To restore for real: stop ApproV, move the data folder aside, run
+`approv restore <backup>` and start again.
+
+Each workflow can have a limit on how long data is kept. Once a day, finished
+cases older than that lose their answers and attached files. Nothing is removed
+unless you set a limit, and the page first says how many cases it affects. The
+audit trail stays, including comments. Backups and row history still hold the
+data until they expire (`APPROV_HISTORY_DAYS`), so delete old backups too if the
+data must be gone.
 
 ## Writing workflows
 

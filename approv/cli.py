@@ -212,31 +212,12 @@ def restore(source, copy, remote, data):
     _use(data)
 
     def run():
-        from flashduck import Store
-        from flashduck.remote import open_remote
+        from approv import ops
 
-        from approv import files
-
-        endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
         target = remote or os.environ.get("APPROV_REMOTE") or None
 
         def rebuild(origin):
-            path = Store.restore(
-                settings.data_dir(), origin, copy=copy, remote=target, endpoint_url=endpoint
-            )
-            files.copy_in(path, open_remote(origin, endpoint))
-            if target is not None:
-                files.copy_out(path, open_remote(target, endpoint))
-            if target is None:
-                # FlashDuck would otherwise keep writing to the backup it came from.
-                (path / "flashduck.json").write_text(json.dumps({"remote": None, "endpoint_url": endpoint}))
-            damaged = files.missing(path)
-            if damaged:
-                raise OSError(
-                    f"The data is restored into {path}, but these attached files are missing or "
-                    f"damaged in the backup: {', '.join(damaged)}"
-                )
-            return path
+            return ops.restore_into(settings.data_dir(), origin, copy=copy, target=target)
 
         if not source.lower().endswith(".zip"):
             return rebuild(source)
@@ -248,6 +229,27 @@ def restore(source, copy, remote, data):
     click.echo(f"Restored into {_fail_cleanly(run)}")
     if not (remote or os.environ.get("APPROV_REMOTE")):
         click.echo("Data is now only on this server. Set APPROV_REMOTE to copy it elsewhere.")
+
+
+@cli.command()
+@click.argument("source")
+def drill(source):
+    """Test that SOURCE can be restored, without touching any live data."""
+    def run():
+        from approv import ops
+
+        if not source.lower().endswith(".zip"):
+            return ops.check_backup(source)
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(source) as archive:
+                archive.extractall(tmp)
+            return ops.check_backup(tmp)
+
+    found = _fail_cleanly(run)
+    click.echo(
+        f"The backup restores: {found['users']} users, {found['workflows']} workflows, "
+        f"{found['cases']} cases, newest entry {found['newest_entry'] or '-'}."
+    )
 
 
 @cli.command("verify-audit")
