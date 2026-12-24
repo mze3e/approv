@@ -25,8 +25,7 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    # FlashDuck is not on PyPI yet, so this names the commit to install.
-    "flashduck[cache,extensions] @ https://github.com/mze3e/FlashDuck/archive/3c19432e25960c0e6d0d20d07a5c6c484015e549.tar.gz",
+    "flashduck[cache,extensions]>=1.1,<2",
     "PyYAML",
     "pandas",
     "pyarrow",

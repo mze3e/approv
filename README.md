@@ -7,7 +7,8 @@
 [![Tests](https://github.com/mze3e/approv/actions/workflows/tests.yml/badge.svg)](https://github.com/mze3e/approv/actions/workflows/tests.yml)
 [![CodeQL](https://github.com/mze3e/approv/actions/workflows/codeql.yml/badge.svg)](https://github.com/mze3e/approv/actions/workflows/codeql.yml)
 [![Docs](https://github.com/mze3e/approv/actions/workflows/docs.yml/badge.svg)](https://mze3e.github.io/approv/)
-[![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-blue)](https://github.com/mze3e/approv/blob/main/pyproject.toml)
+[![PyPI](https://img.shields.io/pypi/v/approv)](https://pypi.org/project/approv/)
+[![Python](https://img.shields.io/pypi/pyversions/approv)](https://pypi.org/project/approv/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mze3e/approv/blob/main/LICENSE)
 
 [Documentation](https://mze3e.github.io/approv/) ·
@@ -48,9 +49,8 @@ docker run -p 127.0.0.1:8501:8501 -v approv-data:/data approv
 Or with Python 3.11 or newer:
 
 ```bash
-git clone https://github.com/mze3e/approv && cd approv
 python -m venv .venv && . .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install .
+pip install approv
 approv start
 ```
 
