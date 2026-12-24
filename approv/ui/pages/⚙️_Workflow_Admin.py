@@ -33,7 +33,9 @@ except Exception as e:
     st.error(f"Failed to load definitions: {e}")
     definitions = []
 
-tab_edit, tab_create, tab_templates, tab_jobs = st.tabs(["Edit Existing", "Create New", "Templates", "Jobs"])
+tab_edit, tab_create, tab_templates, tab_jobs, tab_lists = st.tabs(
+    ["Edit Existing", "Create New", "Templates", "Jobs", "Lists"]
+)
 
 with tab_edit:
     if not definitions:
@@ -163,3 +165,20 @@ with tab_jobs:
                             st.rerun()
                         except Exception as e:
                             st.error(f"{label} failed: {e}")
+
+with tab_lists:
+    st.caption("Choices that forms can look up, such as suppliers or cost centres.")
+    try:
+        held = {item["name"]: item["items"] for item in client.get_lists()}
+    except Exception as e:
+        st.error(f"Failed to load lists: {e}")
+        held = {}
+    chosen = st.selectbox("List", ["New list", *held])
+    name = st.text_input("Name", value="" if chosen == "New list" else chosen, key=f"list_name_{chosen}")
+    items = st.text_area("One value per line", value="\n".join(held.get(chosen, [])), key=f"list_items_{chosen}")
+    if st.button("Save list"):
+        try:
+            client.save_list(name, items.splitlines())
+            st.success("Saved.")
+        except Exception as e:
+            st.error(f"Save failed: {e}")

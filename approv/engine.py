@@ -10,6 +10,7 @@ it records jobs, which the worker runs.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 
 from approv import definition as definitions
@@ -82,6 +83,7 @@ class Case:
         self.instance_id = instance_id
         self.user_id = user_id
         self.role = role
+        self.on_behalf: tuple[int, str] | None = None  # who the user is standing in for
         if config is None:
             version = tx.get("workflow_versions", self.row["version_id"])
             config = definitions.load(version["workflow_yaml"], version["form_yaml"])
@@ -158,8 +160,10 @@ class Case:
             Case(self.tx, child["instance_id"], self.user_id, self.role).cancel(by_parent=True)
         self.state["tokens"].pop(token, None)
 
-    def _close_task(self, task: dict, status: str, action: str | None = None):
+    def _close_task(self, task: dict, status: str, action: str | None = None,
+                    on_behalf_of: int | None = None):
         self.tx.update("tasks", task["task_id"], {
+            "on_behalf_of": on_behalf_of,
             "status": status, "action": action, "completed_at": now(),
             "completed_by": self.user_id if status == "done" else None,
         })
@@ -265,6 +269,8 @@ class Case:
         self.finished, self.outcome = status, outcome
         self.data["status"] = END
         self.record(END, action)
+        if os.environ.get("SMTP_HOST") and not self.row["depth"]:
+            self._job("", END, "finished", max_attempts=1 + DEFAULT_RETRIES)
 
     def cancel(self, by_parent: bool = False):
         if self.row["completed_at"] is not None:
@@ -302,6 +308,8 @@ class Case:
             task_id = self.tx.insert("tasks", {
                 **common, "roles_json": json.dumps(task_roles), "assignee_id": assignee,
             })
+            if os.environ.get("SMTP_HOST"):
+                self._job(token, name, "notify", task_id=task_id, max_attempts=1 + DEFAULT_RETRIES)
             if "remind_after" in step:
                 self._job(token, name, "remind", self.calendar.add(now(), step["remind_after"]), task_id)
             if "escalate_after" in step:
@@ -318,6 +326,8 @@ class Case:
             raise CaseError(f"Step '{name}' has no action '{action}'")
         self.data.update(values)
         self.data["action"] = action
+        if self.on_behalf:
+            self.record(name, "Acted for someone", f"On behalf of {self.on_behalf[1]}")
         if self.data.get("comments"):
             self.record(name, "Commented", self.data["comments"])
             self.data["comments"] = ""
@@ -330,7 +340,7 @@ class Case:
             return self.save()  # nothing to do yet: the task stays
         remaining = [t for t in self._open_tasks(token) if t["task_id"] != task["task_id"]]
         waits_for_all = step.get("require") == "all" and action not in definitions.ENDS_AT_ONCE
-        self._close_task(task, "done", action)
+        self._close_task(task, "done", action, self.on_behalf[0] if self.on_behalf else None)
         if waits_for_all and remaining:
             return self.save()
         for other in remaining:
@@ -364,8 +374,13 @@ class Case:
         step = self.config["steps"][task["step"]]
         roles = json.loads(task["roles_json"])
         added = [r for r in step["escalate_to"] if r not in roles]
-        # Whoever it was assigned to keeps it; the new roles may act too.
-        self.tx.update("tasks", task["task_id"], {"roles_json": json.dumps(roles + added)})
+        # Whoever it was assigned to keeps it; the new roles may act too, so a claim ends.
+        self.tx.update("tasks", task["task_id"], {
+            "roles_json": json.dumps(roles + added), "claimed_by": None,
+        })
+        if os.environ.get("SMTP_HOST"):
+            self._job(task["token_id"], task["step"], "notify", task_id=task["task_id"],
+                      max_attempts=1 + DEFAULT_RETRIES)
         self.record(task["step"], "Escalated", ", ".join(step["escalate_to"]), system=True)
 
     def _start_child(self, token: str, name: str, step: dict):

@@ -33,6 +33,10 @@ class FormFieldSpec(BaseModel):
     step: float | None = None
     default: Any = None
     validation: dict[str, str] | None = None  # {regex, description}
+    required: bool = False
+    show_if: str | None = None
+    columns: dict[str, Any] | None = None  # for a table of rows
+    section: str | None = None
 
 
 class FormSpec(BaseModel):
@@ -40,10 +44,12 @@ class FormSpec(BaseModel):
     step_title: Optional[str] = None
     due_at: Optional[str] = None
     can_cancel: bool = False
+    acting_for: Optional[str] = None
     instance_id: int
     status: str
     fields: list[FormFieldSpec]
     actions: list[dict[str, str]]  # [{key: "submit", title: "Submit"}, ...]
+    data: dict[str, Any] = {}  # values show_if conditions may refer to
 
 
 class FormSubmission(BaseModel):
@@ -59,6 +65,7 @@ class UserContext(BaseModel):
     permissions: list[str] = []
     workflow_roles: dict[int, list[str]] = {}  # held for one workflow only
     workflow_permissions: dict[int, list[str]] = {}
+    delegations: list["UserContext"] = []  # people this user is standing in for
 
     def roles_for(self, wf_def_id: int) -> list[str]:
         extra = [r for r in self.workflow_roles.get(wf_def_id, []) if r not in self.roles]

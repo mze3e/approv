@@ -10,6 +10,7 @@ from __future__ import annotations
 import yaml
 from datetime import date, datetime, time
 
+from approv import forms
 from approv.models import FormFieldSpec, FormSpec
 from approv.validation import ValidationService
 
@@ -27,6 +28,7 @@ class FormSpecBuilder:
         self.form_fields = form_config.get("form", {}).get("fields", {})
         self.actions = form_config.get("form", {}).get("actions", {})
         self.permissions = form_config.get("form", {}).get("permissions", {})
+        self.sections = form_config.get("form", {}).get("sections") or []
         self.validation_service = validation_service
 
     def build_spec(
@@ -37,8 +39,18 @@ class FormSpecBuilder:
         instance_id: int,
     ) -> FormSpec:
         fields = []
-        for field_name, field_config in self.form_fields.items():
+        sections = {
+            name: section.get("title")
+            for section in self.sections for name in section.get("fields") or []
+        }
+        order = [n for s in self.sections for n in s.get("fields") or []]
+        order += [n for n in self.form_fields if n not in order]
+        totals = forms.computed({n: f or {} for n, f in self.form_fields.items()})
+        for field_name in dict.fromkeys(order):
+            field_config = self.form_fields[field_name] or {}
             field_spec = self._build_field_spec(field_name, field_config, form_data, user_roles)
+            field_spec.section = sections.get(field_name)
+            field_spec.disabled = field_spec.disabled or field_name in totals
             fields.append(field_spec)
 
         actions = []  # they depend on the viewer's task
@@ -48,6 +60,7 @@ class FormSpecBuilder:
             status=current_status,
             fields=fields,
             actions=actions,
+            data=form_data,
         )
 
     def editable_values(self, values: dict, user_roles: list[str]) -> dict:
@@ -83,6 +96,9 @@ class FormSpecBuilder:
             step=field_config.get("step"),
             default=field_config.get("default"),
             validation=validation,
+            required=bool(field_config.get("required")),
+            show_if=field_config.get("show_if"),
+            columns=field_config.get("columns"),
         )
 
     def _is_disabled(self, field_name: str, field_config: dict, user_roles: list[str]) -> bool:
@@ -117,6 +133,10 @@ class FormSpecBuilder:
             return field_config["default"]
 
         field_type = field_config.get("type", "text_input")
+        if field_config.get("options_from"):
+            return [] if field_type == "multiselect" else None  # nobody is picked for them
+        if field_type == "table":
+            return []
         if field_type in ("checkbox", "toggle"):
             return False
         elif field_type in ("radio", "selectbox"):

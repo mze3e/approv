@@ -141,6 +141,43 @@ settings `APPROV_S3_BUCKET` and `APPROV_DB_PATH` are no longer used.
 - With `require: all`, each approval must come from a different person.
 - **User Admin → Access check** shows why someone can or cannot see a case.
 
+## Everyday use
+
+- **Inbox** (Pending Items): claim a task open to several people, release it, or give it to someone
+  else who holds the role. Administrators can give any task to anyone, never to the requester.
+- **Out of office**: name someone to act on your tasks between two dates. They can approve even without
+  your role, never their own request, and the audit trail records whom they acted for.
+- **Case page**: comments, attached files (10 MB each; `APPROV_MAX_UPLOAD_MB`), the timeline and a
+  drawing of the workflow. Files are kept beside the data with their SHA-256 checksum, and are copied
+  to storage and backups.
+- **E-mail**: with `SMTP_HOST` set, people get a link when a task waits for them, and the requester
+  when the case ends. `APPROV_URL` sets the address used in links (`approv start` fills it in).
+  With single sign-on, a link opens the home page after signing in; use Pending Items.
+- **Designer**: build a workflow from fields and steps, see it drawn, try it without saving anything,
+  and publish. It reopens workflows it made, unless their YAML was edited by hand.
+
+### Forms
+
+```yaml
+form:
+  sections:
+    - {title: Trip, fields: [kind, city]}
+  fields:
+    kind: {type: radio, options: [goods, travel]}
+    city: {type: text_input, show_if: "kind == 'travel'", required: true}
+    approver: {type: selectbox, options_from: "role:APPROVER"}   # or users, or list:NAME
+    lines:
+      type: table
+      columns: {item: {title: Item}, cost: {title: Cost, type: number}}
+      totals: {cost: total}
+    total: {type: number_input}
+  actions: {submit: {title: Submit}}
+```
+
+Lists for `list:NAME` are kept under Workflow Admin, Lists. A hidden field (`show_if`) counts as
+unanswered. A step's `fields:` names what may be changed there and `hidden:` what is left off the page;
+`hidden` is layout only, not a way to keep values secret.
+
 ## Writing workflows
 
 Edit them on **Workflow Admin**. Saving makes a new version; cases already

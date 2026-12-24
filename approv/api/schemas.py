@@ -90,6 +90,10 @@ class WorkflowInstanceResponse(BaseModel):
 class TaskItem(BaseModel):
     instance_id: int
     task_id: int | None = None
+    claimed_by: int | None = None
+    claimed_by_name: str | None = None
+    can_claim: bool = False
+    acting_for: str | None = None  # set when standing in for someone
     step: str | None = None
     due_at: str | None = None
     wf_def_name: str
@@ -99,6 +103,65 @@ class TaskItem(BaseModel):
     created_at: str | None = None
     updated_at: str | None = None
     completed_at: str | None = None
+
+
+class Person(BaseModel):
+    user_id: int
+    username: str
+
+
+class ReassignRequest(BaseModel):
+    user_id: int
+
+
+class DelegationRequest(BaseModel):
+    delegate_id: int
+    starts_at: str  # date or date and time, UTC
+    ends_at: str
+    user_id: int | None = None  # an administrator may set it for someone else
+
+
+class Delegation(BaseModel):
+    delegation_id: int
+    user_id: int
+    username: str
+    delegate_id: int
+    delegate_name: str
+    starts_at: str
+    ends_at: str
+
+
+class CommentRequest(BaseModel):
+    text: str
+
+
+class Attachment(BaseModel):
+    attachment_id: int
+    name: str
+    size: int
+    sha256: str
+    uploaded_by: str
+    created_at: str
+    can_remove: bool = False
+
+
+class CheckRequest(BaseModel):
+    workflow_yaml: str
+    form_yaml: str
+    values: dict[str, Any] = {}
+
+
+class CheckResult(BaseModel):
+    ok: bool
+    error: str | None = None
+    diagram: str | None = None
+    path: list[str] = []
+    outcome: str | None = None
+
+
+class LookupList(BaseModel):
+    name: str
+    items: list[str]
 
 
 # --- Admin ---

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from datetime import datetime, timedelta
 
@@ -69,8 +70,8 @@ def _run(db: Database, job_id: int) -> None:
                 if task["status"] == "open":
                     Case(tx, job["instance_id"]).escalate(task)
         return
-    if job["kind"] == "remind":
-        _remind(db, job)
+    if job["kind"] in ("remind", "notify", "finished"):
+        _tell_people(db, job)
         return
     case = db.execute_read_one(
         """SELECT wi.form_data, v.workflow_yaml, v.form_yaml FROM workflow_instances wi
@@ -116,47 +117,78 @@ def _record_failure(db: Database, job_id: int, error: str, follow_on_error: bool
             tx.update("jobs", job_id, {"status": "skipped"})
 
 
-def _remind(db: Database, job: dict) -> None:
-    task = db.execute_read_one("SELECT * FROM tasks WHERE task_id = ?", (job["task_id"],))
-    if task and task["status"] == "open":
-        addresses = _addresses(db, task)
-        if addresses:
-            try:
-                services.send_mail(
-                    addresses, "Reminder: a request is waiting for you",
-                    f"Case #{task['instance_id']} is waiting at step '{task['step']}'.",
-                )
-            except Exception as e:
-                _fail(db, job["job_id"], f"Reminder email failed ({type(e).__name__})")
-                return
+def link(instance_id: int, task_id: int | None = None) -> str:
+    base = os.environ.get("APPROV_URL") or "http://localhost:8501"
+    return f"{base.rstrip('/')}/?case={instance_id}" + (f"&task={task_id}" if task_id else "")
+
+
+def _tell_people(db: Database, job: dict) -> None:
+    """E-mail about a waiting task (new or a reminder) or a finished case."""
+    case = db.execute_read_one(
+        """SELECT wi.instance_id, wi.started_by, wi.outcome, wd.name FROM workflow_instances wi
+           JOIN workflow_definitions wd ON wd.wf_def_id = wi.wf_def_id WHERE wi.instance_id = ?""",
+        (job["instance_id"],),
+    )
+    number, task, addresses = case["instance_id"], None, []
+    if job["kind"] == "finished":
+        addresses = _emails(db, [case["started_by"]])
+        subject = f"Your request #{number} is finished: {case['outcome']}"
+        body = f"{case['name']} #{number} finished: {case['outcome']}.\n\n{link(number)}"
+    else:
+        task = db.execute_read_one("SELECT * FROM tasks WHERE task_id = ?", (job["task_id"],))
+        if task and task["status"] == "open":
+            addresses = _addresses(db, task, case["started_by"])
+        reminder = "Reminder: " if job["kind"] == "remind" else ""
+        subject = f"{reminder}{case['name']} #{number} is waiting for you"
+        body = f"Step '{job['step']}' of {case['name']} #{number} needs you.\n\n{link(number, job['task_id'])}"
+    if addresses:
+        try:
+            for address in addresses:  # one message each, so nobody sees the others
+                services.send_mail([address], subject, body)
+        except Exception as e:
+            _fail(db, job["job_id"], f"Email failed ({type(e).__name__})")
+            return
     with db.transaction() as tx:
         if tx.get("jobs", job["job_id"])["status"] != "running":
             return
         tx.update("jobs", job["job_id"], {"status": "done", "last_error": ""})
-        if task and task["status"] == "open":
+        if job["kind"] == "remind" and task and task["status"] == "open":
             Case(tx, job["instance_id"]).record(task["step"], "Reminder", system=True)
 
 
-def _addresses(db: Database, task: dict) -> list[str]:
-    if task["assignee_id"]:
-        rows = db.execute_read(
-            "SELECT email FROM users WHERE user_id = ? AND is_active = 1", (task["assignee_id"],)
-        )
+def _emails(db: Database, user_ids) -> list[str]:
+    ids = ", ".join(str(int(i)) for i in set(user_ids)) or "0"
+    rows = db.execute_read(f"SELECT email FROM users WHERE is_active = 1 AND user_id IN ({ids})")
+    return sorted({r["email"] for r in rows if r["email"]})
+
+
+def _addresses(db: Database, task: dict, started_by: int) -> list[str]:
+    """Who can act on a task now, including those standing in for them."""
+    roles = json.loads(task["roles_json"])
+    if task["claimed_by"]:
+        people = {task["claimed_by"]}
     else:
-        roles = json.loads(task["roles_json"])
-        if not roles:
-            return []
-        marks = ", ".join("?" * len(roles))
-        rows = db.execute_read(
-            f"""SELECT DISTINCT u.email FROM users u
-                JOIN (SELECT user_id, role_id, 0 AS wf_def_id FROM user_roles
-                      UNION ALL SELECT user_id, role_id, wf_def_id FROM scoped_roles) g
-                  ON g.user_id = u.user_id
-                JOIN roles r ON r.role_id = g.role_id
-                WHERE u.is_active = 1 AND g.wf_def_id IN (0, ?) AND r.role_name IN ({marks})""",
-            (task["wf_def_id"], *roles),
+        people = {task["assignee_id"]} if task["assignee_id"] else set()
+        if roles:
+            marks = ", ".join("?" * len(roles))
+            people |= {r["user_id"] for r in db.execute_read(
+                f"""SELECT DISTINCT g.user_id FROM
+                    (SELECT user_id, role_id, 0 AS wf_def_id FROM user_roles
+                     UNION ALL SELECT user_id, role_id, wf_def_id FROM scoped_roles) g
+                    JOIN roles r ON r.role_id = g.role_id
+                    WHERE g.wf_def_id IN (0, ?) AND r.role_name IN ({marks})""",
+                (task["wf_def_id"], *roles),
+            )}
+            if not task["allow_self"] and started_by != task["assignee_id"]:
+                people.discard(started_by)
+    if people:
+        ids = ", ".join(str(int(i)) for i in people)
+        cover = db.execute_read(
+            f"SELECT delegate_id FROM delegations WHERE user_id IN ({ids}) AND starts_at <= ? AND ends_at > ?",
+            (now(), now()),
         )
-    return [r["email"] for r in rows if r["email"]]
+        people |= {r["delegate_id"] for r in cover if task["allow_self"] or r["delegate_id"] != started_by}
+    return _emails(db, people)
 
 
 class Worker(threading.Thread):

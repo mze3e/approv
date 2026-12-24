@@ -20,7 +20,7 @@ import yaml
 from flashduck import NotConfirmedError, Store
 from flashduck.remote import open_remote
 
-from approv import audit, settings
+from approv import audit, files, settings
 from approv.access import ADMIN_ROLE
 from approv.passwords import hash_password, password_problem, verify_password
 
@@ -96,13 +96,32 @@ _ENGINE_TABLES = {
     }, "job_id", []),
 }
 
-TABLES = {
+# Added by migration 004, for the inbox, attachments and lookup lists.
+_USE_COLUMNS = {"tasks": {"claimed_by": NUMBER, "on_behalf_of": NUMBER}}
+_USE_TABLES = {
+    "delegations": ({
+        "delegation_id": NUMBER, "user_id": NUMBER, "delegate_id": NUMBER, "starts_at": TIME,
+        "ends_at": TIME, "created_at": TIME,
+    }, "delegation_id", []),
+    "attachments": ({
+        "attachment_id": NUMBER, "instance_id": NUMBER, "name": TEXT, "size": NUMBER, "sha256": TEXT,
+        "uploaded_by": NUMBER, "removed_at": TIME, "created_at": TIME,
+    }, "attachment_id", []),
+    "lookup_lists": ({"name": TEXT, "items_json": TEXT}, "name", []),
+}
+
+_DEFINED = {
     **{
         name: ({**columns, **_NEW_COLUMNS.get(name, {}), **_ENGINE_COLUMNS.get(name, {})}, key, unique)
         for name, (columns, key, unique) in _INITIAL.items()
     },
     **_NEW_TABLES,
     **_ENGINE_TABLES,
+    **_USE_TABLES,
+}
+TABLES = {
+    name: ({**columns, **_USE_COLUMNS.get(name, {})}, key, unique)
+    for name, (columns, key, unique) in _DEFINED.items()
 }
 
 # Tables whose key is a number that ApproV assigns.
@@ -111,6 +130,7 @@ ID_COLUMNS = {
     "workflow_definitions": "wf_def_id", "workflow_instances": "instance_id",
     "audit_trail": "audit_id", "role_mappings": "mapping_id",
     "workflow_versions": "version_id", "tasks": "task_id", "jobs": "job_id",
+    "delegations": "delegation_id", "attachments": "attachment_id",
 }
 
 
@@ -256,10 +276,19 @@ def _add_engine(tx) -> None:
     adopt_cases(Tx(tx))
 
 
+def _add_everyday_use(tx) -> None:
+    for table, columns in _USE_COLUMNS.items():
+        for column, kind in columns.items():
+            tx.add_column(table, column, kind)
+    for name, (columns, key, unique) in _USE_TABLES.items():
+        tx.create_table(name, columns, key, unique)
+
+
 MIGRATIONS = [
     ("001_initial", _create_tables),
     ("002_access_and_audit_chain", _add_access_and_audit_chain),
     ("003_workflow_engine", _add_engine),
+    ("004_everyday_use", _add_everyday_use),
 ]
 
 
@@ -347,6 +376,7 @@ class Database:
             raise ValueError("Storage is already set")
         _check_remote(url)
         path = self.path
+        files.copy_out(path, open_remote(url, os.environ.get("APPROV_S3_ENDPOINT") or None))
         try:
             self.open(path, url)
         except BaseException:
@@ -357,7 +387,10 @@ class Database:
 
     def backup(self, destination: str) -> int:
         """Copy the store to a folder or ``s3://`` URL; return the copy number."""
-        return self.store.backup(destination, os.environ.get("APPROV_S3_ENDPOINT") or None)
+        endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
+        number = self.store.backup(destination, endpoint)
+        files.copy_out(self.path, open_remote(destination, endpoint))
+        return number
 
     def export_zip(self) -> bytes:
         """A backup of the store as one file, for download."""

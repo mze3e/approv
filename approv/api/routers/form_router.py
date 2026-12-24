@@ -8,7 +8,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException
 
 from approv.api.dependencies import get_current_user, get_db
-from approv import definition, settings
+from approv import definition, forms, settings
 from approv.access import ADMIN_ROLE, actionable_tasks, can_view
 from approv.db import Database
 from approv.form_spec import FormSpecBuilder
@@ -52,6 +52,7 @@ def get_form_spec(
         validation_service = ValidationService(config_path=validation_path)
 
     builder = FormSpecBuilder(form_config, validation_service)
+    looked_up = forms.options(db.execute_read, form_config)
     spec = builder.build_spec(
         form_data=form_data,
         user_roles=current_user.roles_for(instance["wf_def_id"]),
@@ -59,6 +60,9 @@ def get_form_spec(
         instance_id=instance_id,
     )
 
+    for field in spec.fields:
+        if field.name in looked_up:
+            field.options = looked_up[field.name]
     spec.can_cancel = not instance["completed_at"] and (
         instance["started_by"] == current_user.user_id or ADMIN_ROLE in current_user.roles
     )
@@ -75,6 +79,15 @@ def get_form_spec(
 
     task = mine[0]
     step = definition.load(instance["workflow_yaml"], instance["form_yaml"])["steps"][task["step"]]
+    principal = task["acting_for"]
+    if principal is not current_user:
+        spec.acting_for = principal.username
+        roles = principal.roles_for(instance["wf_def_id"])
+        allowed = forms.editable_names(builder, step, roles)
+        for field in spec.fields:
+            field.disabled = field.name not in allowed
+    # Hidden at this step: left off the page. This is layout, not secrecy.
+    spec.fields = [f for f in spec.fields if f.name not in step.get("hidden", [])]
     for field in spec.fields:
         if not definition.editable(step, {field.name: True}):
             field.disabled = True

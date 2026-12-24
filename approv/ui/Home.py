@@ -117,6 +117,71 @@ def show_sidebar():
             st.rerun()
 
 
+def show_attachments(instance_id: int, running: bool):
+    st.subheader("Attachments")
+    try:
+        held = client.get_attachments(instance_id)
+    except Exception as e:
+        st.error(f"Could not list attachments: {e}")
+        return
+    for item in held:
+        col1, col2, col3 = st.columns([5, 1, 1])
+        col1.write(f"{item['name']} ({max(1, round(item['size'] / 1024))} KB), added by {item['uploaded_by']}")
+        ready = f"file_{item['attachment_id']}"
+        if ready in st.session_state:
+            col2.download_button("Save", st.session_state[ready], file_name=item["name"], key=f"save_{ready}")
+        elif col2.button("Get", key=f"get_{ready}"):
+            try:
+                st.session_state[ready] = client.download_attachment(instance_id, item["attachment_id"])
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+        if item["can_remove"] and col3.button("Remove", key=f"remove_{ready}"):
+            try:
+                client.remove_attachment(instance_id, item["attachment_id"])
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+    if not held:
+        st.caption("None yet.")
+    if running:
+        with st.form(f"attach_{instance_id}", clear_on_submit=True):
+            upload = st.file_uploader("Add a file")
+            if st.form_submit_button("Upload") and upload is not None:
+                try:
+                    client.add_attachment(instance_id, upload.name, upload.getvalue())
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Upload failed: {e}")
+
+
+def show_history(instance_id: int):
+    """Comments, the drawing of the workflow and what has happened."""
+    st.subheader("Comments and history")
+    with st.form(f"comment_{instance_id}", clear_on_submit=True):
+        text = st.text_area("Add a comment")
+        if st.form_submit_button("Comment") and text.strip():
+            try:
+                client.add_comment(instance_id, text)
+            except Exception as e:
+                st.error(f"Could not add the comment: {e}")
+    try:
+        trail = client.get_workflow(instance_id).get("audit_trail", [])
+    except Exception:
+        return
+    for entry in [e for e in trail if e["action"] == "Commented"]:
+        with st.chat_message("user"):
+            st.caption(f"{entry['user']} · {str(entry['timestamp'])[:16]} UTC")
+            st.text(entry["description"])
+    with st.expander("Timeline", expanded=True):
+        render_audit_trail(trail)
+    with st.expander("Diagram"):
+        try:
+            st.graphviz_chart(client.get_diagram(instance_id))
+        except Exception as e:
+            st.caption(f"Cannot draw this workflow: {e}")
+
+
 def show_home():
     """Main workflow interaction page."""
     show_sidebar()
@@ -174,14 +239,18 @@ def show_home():
         title = form_spec.get("step_title") or form_spec["status"]
         due = f" · due {form_spec['due_at'][:16]} UTC" if form_spec.get("due_at") else ""
         st.caption(f"Step: **{title}**{due}")
+        if form_spec.get("acting_for"):
+            st.info(f"You are standing in for {form_spec['acting_for']}.")
 
         if form_spec["status"] == "stop":
             try:
                 wf = client.get_workflow(instance_id)
                 st.success(f"Workflow finished: {wf.get('outcome') or 'completed'}.")
-                render_audit_trail(wf.get("audit_trail", []))
             except Exception:
                 pass
+            field_values, action_key = render_form(form_spec)
+            show_attachments(instance_id, running=False)
+            show_history(instance_id)
             if st.button("Clear"):
                 del st.session_state.active_instance_id
                 st.rerun()
@@ -217,17 +286,22 @@ def show_home():
                     except Exception as e:
                         st.error(f"Could not cancel: {e}")
 
-        # Show audit trail below form
         st.divider()
-        st.subheader("Audit Trail")
-        try:
-            wf = client.get_workflow(instance_id)
-            render_audit_trail(wf.get("audit_trail", []))
-        except Exception:
-            pass
+        show_attachments(instance_id, running=True)
+        show_history(instance_id)
 
 
 # Main flow
+# A link from an e-mail: remember which case it asks for until the person has signed in.
+if "case" in st.query_params:
+    try:
+        st.session_state.active_instance_id = int(st.query_params["case"])
+        task = st.query_params.get("task")
+        st.session_state.active_task_id = int(task) if task else None
+    except ValueError:
+        pass
+    st.query_params.clear()
+
 if "token" not in st.session_state or not st.session_state.token:
     try:
         status = client.get_setup()

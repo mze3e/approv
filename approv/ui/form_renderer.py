@@ -5,8 +5,12 @@ This module has zero knowledge of workflow logic - it just renders what the API 
 
 from __future__ import annotations
 
-import streamlit as st
 from datetime import datetime, date, time
+
+import pandas as pd
+import streamlit as st
+
+from approv import expr, forms
 
 
 def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
@@ -22,14 +26,38 @@ def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
 
     # Widget keys include the instance so values never carry over between cases.
     prefix = f"{form_spec.get('instance_id')}:"
+
+    # What is shown follows what has been typed so far.
+    data = dict(form_spec.get("data") or {})
     for field in fields:
-        _render_field(field, prefix)
+        if prefix + field["name"] in st.session_state and field.get("type") != "table":
+            value = st.session_state[prefix + field["name"]]
+            data[field["name"]] = value.isoformat() if isinstance(value, (date, time)) else value
+    try:
+        shown = forms.visible(
+            {f["name"]: ({"show_if": f["show_if"]} if f.get("show_if") else {}) for f in fields}, data
+        )
+    except expr.ExprError:
+        shown = {f["name"] for f in fields}
+
+    values, section = {}, None
+    for field in fields:
+        if field["name"] not in shown:
+            continue
+        if field.get("section") != section:
+            section = field.get("section")
+            if section:
+                st.subheader(section)
+        value = _render_field(field, prefix)
+        if value is not _NOTHING:
+            values[field["name"]] = value
 
     # Show validation errors if any
     if "validation_errors" in st.session_state:
         errors = st.session_state.validation_errors
+        titles = {f["name"]: f.get("title") or f["name"] for f in fields}
         for field_name, error_msg in errors.items():
-            st.error(f"{field_name}: {error_msg}")
+            st.error(f"{titles.get(field_name, field_name)}: {error_msg}")
         del st.session_state.validation_errors
 
     # Render action buttons
@@ -37,10 +65,45 @@ def render_form(form_spec: dict) -> tuple[dict | None, str | None]:
         cols = st.columns(len(actions))
         for i, action in enumerate(actions):
             if cols[i].button(action["title"], key=f"action_{action['key']}", width="stretch"):
-                values = _collect_field_values(fields, prefix)
                 return values, action["key"]
 
     return None, None
+
+
+_NOTHING = object()
+
+
+def _plain(value):
+    """Widget values as JSON can carry them."""
+    return value.isoformat() if isinstance(value, (date, datetime, time)) else value
+
+
+def _render_table(field: dict, prefix: str):
+    columns = field.get("columns") or {}
+    names = list(columns)
+    frame = pd.DataFrame(field.get("value") or [], columns=names)
+    config = {}
+    for name in names:
+        column = columns[name] or {}
+        kind, title = column.get("type", "text"), column.get("title") or name
+        if kind == "number":
+            frame[name] = pd.to_numeric(frame[name])
+            config[name] = st.column_config.NumberColumn(title)
+        elif kind == "checkbox":
+            frame[name] = frame[name].fillna(False).astype(bool)
+            config[name] = st.column_config.CheckboxColumn(title, default=False)
+        else:
+            frame[name] = frame[name].astype("object")
+            config[name] = st.column_config.TextColumn(title)
+    st.write(field.get("title") or field["name"])
+    edited = st.data_editor(
+        frame, key=prefix + field["name"], column_config=config, hide_index=True, width="stretch",
+        num_rows="fixed" if field.get("disabled") else "dynamic", disabled=bool(field.get("disabled")),
+    )
+    return [
+        {k: (None if pd.api.types.is_scalar(v) and pd.isna(v) else v) for k, v in row.items()}
+        for row in edited.to_dict("records")
+    ]
 
 
 def _render_field(field: dict, prefix: str):
@@ -53,52 +116,56 @@ def _render_field(field: dict, prefix: str):
     options = field.get("options")
     validation = field.get("validation")
 
+    if field.get("required") and not disabled:
+        title = f"{title} *"
+
     help_text = None
     if validation and validation.get("description"):
         help_text = validation["description"]
 
     if field_type == "checkbox":
-        st.checkbox(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
+        return st.checkbox(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "toggle":
-        st.toggle(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
+        return st.toggle(title, value=bool(value), key=prefix + name, disabled=disabled, help=help_text)
 
     elif field_type == "radio":
         idx = 0
         if options and value in options:
             idx = options.index(value)
-        st.radio(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.radio(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "selectbox":
-        idx = 0
+        # With nothing chosen yet, a looked-up list starts empty.
+        idx = None if value in (None, "") and field.get("required") else 0
         if options and value in options:
             idx = options.index(value)
-        st.selectbox(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.selectbox(title, options=options or [], index=idx, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "multiselect":
         default = value if isinstance(value, list) else []
-        st.multiselect(title, options=options or [], default=default, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.multiselect(title, options=options or [], default=default, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "slider":
         min_val = field.get("min_value", 0.0)
         max_val = field.get("max_value", 100.0)
         step = field.get("step", 1.0)
         val = value if value is not None else min_val
-        st.slider(title, min_value=min_val, max_value=max_val, value=val, step=step, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.slider(title, min_value=min_val, max_value=max_val, value=val, step=step, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "select_slider":
         opts = options or []
-        st.select_slider(title, options=opts, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.select_slider(title, options=opts, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "text_input":
-        st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "number_input":
         val = float(value) if value not in (None, "") else None
-        st.number_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.number_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "text_area":
-        st.text_area(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.text_area(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "date_input":
         if isinstance(value, str) and value:
@@ -108,7 +175,7 @@ def _render_field(field: dict, prefix: str):
                 val = date.today()
         else:
             val = date.today()
-        st.date_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.date_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "time_input":
         if isinstance(value, str) and value:
@@ -119,38 +186,27 @@ def _render_field(field: dict, prefix: str):
                 val = time(0, 0)
         else:
             val = time(0, 0)
-        st.time_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.time_input(title, value=val, key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "color_picker":
-        st.color_picker(title, value=value or "#ffffff", key=prefix + name, disabled=disabled, help=help_text)
+        return _plain(st.color_picker(title, value=value or "#ffffff", key=prefix + name, disabled=disabled, help=help_text))
 
     elif field_type == "file_uploader":
-        st.file_uploader(title, key=prefix + name, disabled=disabled, help=help_text)
+        st.caption(f"{title}: add the file under Attachments below.")
+        return _NOTHING
+
+    elif field_type == "table":
+        return _render_table(field, prefix)
 
     elif field_type == "dataframe":
         if value:
             st.write(title)
             st.dataframe(value)
+        return _NOTHING
 
     else:
         # Fallback to text input for unknown types
-        st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text)
-
-
-def _collect_field_values(fields: list[dict], prefix: str) -> dict:
-    """Collect current widget values from session state."""
-    values = {}
-    for field in fields:
-        name = field["name"]
-        if prefix + name in st.session_state:
-            val = st.session_state[prefix + name]
-            # Serialize non-JSON types
-            if isinstance(val, (date, datetime)):
-                val = val.isoformat()
-            elif isinstance(val, time):
-                val = val.isoformat()
-            values[name] = val
-    return values
+        return _plain(st.text_input(title, value=str(value) if value else "", key=prefix + name, disabled=disabled, help=help_text))
 
 
 def render_audit_trail(audit_trail: list[dict]):
@@ -159,7 +215,6 @@ def render_audit_trail(audit_trail: list[dict]):
         st.info("No audit entries yet.")
         return
 
-    import pandas as pd
     df = pd.DataFrame(audit_trail)
     display_cols = [c for c in ["status", "action", "description", "timestamp", "user", "role"] if c in df.columns]
     st.dataframe(df[display_cols], width="stretch")

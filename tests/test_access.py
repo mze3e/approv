@@ -292,7 +292,25 @@ ENDPOINTS = {
     ("get", "/workflows/{instance_id}/audit"): (VIEWERS, None),
     ("get", "/forms/{instance_id}"): (VIEWERS, None),
     ("post", "/workflows/{instance_id}/action"): (ACTORS, {"action": "save", "field_values": {}}),
+    ("get", "/workflows/{instance_id}/diagram"): (VIEWERS, None),
+    ("post", "/workflows/{instance_id}/comments"): (VIEWERS, {"text": "hello"}),
+    ("get", "/workflows/{instance_id}/attachments"): (VIEWERS, None),
+    ("post", "/workflows/{instance_id}/attachments"): (VIEWERS, None),
+    ("get", "/workflows/{instance_id}/attachments/{attachment_id}"): (VIEWERS, None),
+    ("delete", "/workflows/{instance_id}/attachments/{attachment_id}"): (VIEWERS, None),
     ("get", "/tasks/pending"): (EVERYONE, None),
+    ("get", "/tasks/people"): (EVERYONE, None),
+    ("get", "/tasks/delegations"): (EVERYONE, None),
+    ("post", "/tasks/delegations"): (EVERYONE, {"delegate_id": 999, "starts_at": "2999-01-01", "ends_at": "2999-01-02"}),
+    ("delete", "/tasks/delegations/{delegation_id}"): (EVERYONE, None),
+    # In this order: the manager claims the case's task, then lets it go.
+    ("post", "/tasks/{task_id}/claim"): (ACTORS, None),
+    ("post", "/tasks/{task_id}/release"): (["manager", "admin"], None),
+    ("post", "/tasks/{task_id}/reassign"): (ADMINS, {"user_id": 999}),
+    ("post", "/admin/definitions/check"): (ADMINS, {"workflow_yaml": "x", "form_yaml": "x"}),
+    ("post", "/admin/definitions/test"): (ADMINS, {"workflow_yaml": "x", "form_yaml": "x"}),
+    ("get", "/admin/lists"): (ADMINS, None),
+    ("put", "/admin/lists"): (ADMINS, {"name": "n", "items": []}),
     ("get", "/tasks/history"): (EVERYONE, None),
     ("get", "/tasks/all"): (ADMINS, None),
     ("get", "/admin/workflow-definitions"): (EVERYONE, None),
@@ -344,8 +362,10 @@ def test_every_endpoint_against_every_role(shipped, caplog):
     headers = {name: shipped.login(name, "password-1" if name in users and name in (
         "plain", "auditor", "scoped", "elsewhere") else name) for name in EVERYONE}
     wrong = []
+    task = db_manager.execute_read_one("SELECT task_id FROM tasks WHERE status = 'open'")["task_id"]
     for (method, path), (allowed, body) in ENDPOINTS.items():
-        url = path.format(instance_id=case, wf_def_id=1, user_id=users["plain"], mapping_id=999, job_id=999, key="nothing")
+        url = path.format(instance_id=case, wf_def_id=1, user_id=users["plain"], mapping_id=999, job_id=999, key="nothing",
+                          attachment_id=999, delegation_id=999, task_id=task)
         params = {"user_id": users["plain"]} if "access" in path else None
         for who in ["anonymous", *EVERYONE]:
             with caplog.at_level(logging.CRITICAL):
