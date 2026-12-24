@@ -491,12 +491,12 @@ def _convert_task(name: str, step: dict, steps: dict, actions: dict, new: dict) 
             continue
         if rejecting:
             # Without on_reject, only a branch that looks at the action can reject.
-            routes = _old_routes(step, None) if step["class"] in _CHOICES else []
+            routes = _old_routes(step, None, stay=name) if step["class"] in _CHOICES else []
             if any("action" in r.get("if", "") for r in routes):
                 task["actions"][action], task["strict_reject"] = routes, True
             continue
         if step["class"] in _CHOICES:
-            routes = _old_routes(step, action)
+            routes = _old_routes(step, action, stay=name)
         else:
             target = after or _first_output(step)
             routes = [{"to": target, "label": "Simple step executed"}]
@@ -554,8 +554,12 @@ def _old_condition(condition: dict) -> str:
     return f"{left} {_OPERATORS[op]} {right}"
 
 
-def _old_routes(step: dict, action: str | None) -> list[dict]:
-    """The branches of a choice step. With ``action`` given, settle what depends on it."""
+def _old_routes(step: dict, action: str | None, stay: str | None = None) -> list[dict]:
+    """The branches of a choice step. With ``action`` given, settle what depends on it.
+
+    ``stay`` is where a step a person acts on goes when it has no default: 1.x
+    left the case where it was if no condition matched.
+    """
     routes: list[dict] = []
 
     def settle(conditions: list[dict], any_of: bool) -> tuple[bool, str | None]:
@@ -577,7 +581,10 @@ def _old_routes(step: dict, action: str | None) -> list[dict]:
     if step["class"] == "ExclusiveChoice":
         conditions = step["conditions"]
         branches = [(n, c["next_status"], [c], False) for n, c in conditions.items() if n != "default"]
-        default = (conditions["default"], "Decision made: default")
+        fallback = conditions.get("default", stay)
+        if fallback is None:
+            raise KeyError("default")
+        default = (fallback, "Decision made: default")
         label = "Decision made: "
     else:
         any_of = step["class"] == "MutexChoice"

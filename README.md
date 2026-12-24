@@ -132,6 +132,12 @@ definitions keep working; `approv convert workflow.yaml --form form.yaml` prints
 one in the current format. The S3 backup
 settings `APPROV_S3_BUCKET` and `APPROV_DB_PATH` are no longer used.
 
+**One thing behaves differently:** the person who started a case can no longer
+act on a step that asks for a role, even if they hold it. A case waiting on such
+a step needs someone else with the role. If a workflow should let people approve
+their own requests, add `allow_self_approval: true` to it; cases already running
+keep the definition they started with.
+
 ## Access rules
 
 - A step with roles can be actioned by anyone holding one of them, **except the

@@ -25,6 +25,19 @@ jobs:
       - run: flake8 approv tests --count --select=E9,F63,F7,F82 --show-source --statistics
       - run: python -m pytest
 
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the earlier versions come from the history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]" boto3 "python-jose[cryptography]" python-multipart
+      - name: Open data made by every earlier version
+        run: python tests/upgrade/run.py
+
   docker:
     runs-on: ubuntu-latest
     steps:
