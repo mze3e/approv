@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import threading
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -154,6 +155,14 @@ def dataset(db: Database, user, as_of: date | None = None) -> dict[str, pd.DataF
         LEFT JOIN users a ON a.user_id = coalesce(t.claimed_by, t.assignee_id)
         LEFT JOIN users c ON c.user_id = t.completed_by
         WHERE t.created_at <= $1{scope} ORDER BY t.task_id""", [at])
+    if as_of is not None:
+        # Who holds a task is only stored as it is now. Say so where that changed since.
+        changed = {(r["instance_id"], r["status"]) for r in read(
+            "SELECT instance_id, status FROM audit_trail WHERE created_at > $1 "
+            "AND action IN ('Claimed', 'Released', 'Reassigned', 'Escalated')", [at])}
+        for task in tasks:
+            if (task["case_id"], task["step"]) in changed:
+                task["assignee"], task["roles"] = "not recorded", '["not recorded"]'
     for task in tasks:
         task["roles"] = ", ".join(json.loads(task["roles"] or "[]"))
 
@@ -172,7 +181,9 @@ def dataset(db: Database, user, as_of: date | None = None) -> dict[str, pd.DataF
             SELECT i.instance_id AS case_id, d.name AS workflow, i.form_data
             FROM workflow_instances i JOIN workflow_definitions d ON d.wf_def_id = i.wf_def_id
             WHERE true{scope} ORDER BY i.instance_id""")
-        for row in rows:
+        # Only the cases already read, not one started in between.
+        known = {case["case_id"] for case in cases}
+        for row in (r for r in rows if r["case_id"] in known):
             for name, value in json.loads(row["form_data"] or "{}").items():
                 if value is not None and not isinstance(value, str):
                     value = json.dumps(value)
@@ -182,10 +193,14 @@ def dataset(db: Database, user, as_of: date | None = None) -> dict[str, pd.DataF
     else:
         # The step a case waited at then, not the one it is at now.
         last = {entry["case_id"]: entry["step"] for entry in history}
-        waiting = {t["case_id"]: t["step"] for t in tasks if t["status"] == "open"}
+        waiting: dict[int, set[str]] = {}
+        for task in tasks:
+            if task["status"] == "open":
+                waiting.setdefault(task["case_id"], set()).add(task["step"])
         for case in cases:
             if case["status"] == "running":
-                case["step"] = waiting.get(case["case_id"], last.get(case["case_id"]))
+                steps = ", ".join(sorted(waiting.get(case["case_id"], ())))
+                case["step"] = steps or last.get(case["case_id"])
 
     rows = {"cases": cases, "tasks": tasks, "history": history, "case_fields": fields,
             "about": [{"as_of": at}]}
@@ -242,7 +257,7 @@ def _plain(value):
         return value.isoformat(" ", "seconds")
     if isinstance(value, Decimal):
         return float(value)
-    if isinstance(value, float) and value != value:
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     if value is None or isinstance(value, (bool, int, float, str)):
         return value

@@ -38,7 +38,8 @@ def maintain(db: Database) -> None:
         cleared = ops.apply_retention(db)
         if cleared:
             logger.info("Retention removed the data of %s cases", cleared)
-        db.store.compact(keep_days=float(os.environ.get("APPROV_HISTORY_DAYS", "30")))
+        with db.files_lock:  # not while a backup is reading the files compaction removes
+            db.store.compact(keep_days=float(os.environ.get("APPROV_HISTORY_DAYS", "30")))
 
 
 def scheduled_backup(db: Database) -> None:

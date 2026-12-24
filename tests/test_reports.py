@@ -10,7 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 
-from approv import ops, reporting
+from approv import files, ops, reporting
 from approv.api.main import maintain, scheduled_backup
 from approv.cli import cli
 from approv.db import db_manager, now
@@ -259,3 +259,57 @@ def test_retention_removes_the_data_of_old_finished_cases_only(world):  # noqa: 
     assert world.get("admin", "/admin/audit/verify")["ok"]
     maintain(db_manager)  # once is enough
     assert [a["action"] for a in world.get("admin", f"/workflows/{old}/audit")] == actions
+
+
+def test_a_file_that_could_not_be_deleted_is_tried_again(world, monkeypatch):  # noqa: F811
+    case = purchase(world)
+    upload(world, case, b"secret")
+    world.act("manager", case, "approve")
+    age(case, days=100, finished_days=40)
+    ops.set_retention(db_manager, world.ids["Purchase request"], 30)
+    delete = files.delete
+
+    def broken(*args):
+        raise OSError("storage is away")
+
+    monkeypatch.setattr(files, "delete", broken)
+    maintain(db_manager)
+    assert list((db_manager.path / "attachments").iterdir())
+    actions = [a["action"] for a in world.get("admin", f"/workflows/{case}/audit")]
+    monkeypatch.setattr(files, "delete", delete)
+    maintain(db_manager)
+    assert not list((db_manager.path / "attachments").iterdir())
+    assert [a["action"] for a in world.get("admin", f"/workflows/{case}/audit")] == actions
+
+
+def test_nothing_is_sent_about_a_cleared_case(world):  # noqa: F811
+    case = purchase(world)
+    world.act("manager", case, "approve")
+    age(case, days=100, finished_days=40)
+    with db_manager.transaction() as tx:
+        for job in tx.read("SELECT job_id FROM jobs WHERE instance_id = ?", (case,)):
+            tx.update("jobs", job["job_id"], {"status": "failed"})
+    ops.set_retention(db_manager, world.ids["Purchase request"], 30)
+    maintain(db_manager)
+    jobs = db_manager.execute_read("SELECT status FROM jobs WHERE instance_id = ?", (case,))
+    assert jobs and {j["status"] for j in jobs} == {"cancelled"}
+
+
+def test_a_past_date_does_not_borrow_a_later_holder(world):  # noqa: F811
+    case = purchase(world)
+    age(case, days=10)
+    task = db_manager.execute_read_one("SELECT task_id FROM tasks WHERE status = 'open'")["task_id"]
+    world.post("manager", f"/tasks/{task}/claim")
+    sql = "SELECT assignee, roles FROM tasks WHERE step = 'manager'"
+    then = str(now().date() - timedelta(days=5))
+    assert table(world, sql, as_of=then) == [{"assignee": "not recorded", "roles": "not recorded"}]
+    assert table(world, sql)[0]["assignee"] == "manager"
+
+
+def test_a_past_date_shows_every_parallel_step_and_infinity_is_not_an_error(world):  # noqa: F811
+    case = world.start("Supplier onboarding")
+    world.act("requester", case, "submit", supplier="Acme", handles_data="No")
+    both = [{"step": "finance, legal"}]
+    assert table(world, "SELECT step FROM cases") == both
+    assert table(world, "SELECT step FROM cases", as_of=str(now().date())) == both
+    assert run(world, "SELECT 'inf'::DOUBLE AS x, '-inf'::DOUBLE AS y")["rows"] == [[None, None]]

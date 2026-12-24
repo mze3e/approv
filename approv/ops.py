@@ -22,6 +22,8 @@ LAST_BACKUP = "last_backup"
 BACKUP_ERROR = "backup_error"
 LAST_DRILL = "last_drill"
 RETENTION = "retention_days:"
+# Files of cleared cases that are still to be deleted.
+DOOMED = "retention_files"
 
 
 def _endpoint() -> str | None:
@@ -221,6 +223,7 @@ def apply_retention(db: Database) -> int:
     Answers, attached files and queued messages go. The audit trail stays, so it
     still shows who did what and when, including any comments.
     """
+    _delete_doomed(db)  # left over from a run where storage failed
     cleared = 0
     for row in db.execute_read("SELECT wf_def_id FROM workflow_definitions"):
         days = retention_days(db, row["wf_def_id"])
@@ -229,28 +232,51 @@ def apply_retention(db: Database) -> int:
         for instance_id in expired(db.execute_read, row["wf_def_id"], days):
             _clear(db, instance_id, days)
             cleared += 1
+    _delete_doomed(db)
     return cleared
 
 
 def _clear(db: Database, instance_id: int, days: int) -> None:
-    with db.transaction() as tx:
+    with db.files_lock, db.transaction() as tx:
         case = tx.get("workflow_instances", instance_id)
         tx.update("workflow_instances", instance_id, {"form_data": "{}", "purged_at": now()})
-        for job in tx.read("SELECT job_id FROM jobs WHERE instance_id = ?", (instance_id,)):
-            tx.update("jobs", job["job_id"], {"payload_json": None, "last_error": None})
+        for job in tx.read("SELECT job_id, status FROM jobs WHERE instance_id = ?", (instance_id,)):
+            changes = {"payload_json": None, "last_error": None}
+            # Nothing about a cleared case is sent or retried.
+            if job["status"] in ("pending", "running", "failed"):
+                changes["status"] = "cancelled"
+            tx.update("jobs", job["job_id"], changes)
         attached = tx.read(
             "SELECT attachment_id, sha256 FROM attachments WHERE instance_id = ?", (instance_id,)
         )
         for item in attached:
             tx.update("attachments", item["attachment_id"], {"removed_at": now()})
+        if attached:
+            row = tx.get("settings", DOOMED)
+            waiting = set(json.loads(row["value"]) if row else [])
+            tx.set_setting(DOOMED, json.dumps(sorted(waiting | {item["sha256"] for item in attached})))
         tx.insert("audit_trail", {
             "instance_id": instance_id, "status": case["current_status"], "action": "Data removed",
             "description": f"Answers and files removed {days} days after the case finished",
             "user_id": None, "role_name": "",
         })
-    # Identical files are stored once, so keep any that another case still uses.
-    for digest in {item["sha256"] for item in attached}:
-        if not db.execute_read_one(
-            "SELECT 1 FROM attachments WHERE sha256 = ? AND removed_at IS NULL LIMIT 1", (digest,)
-        ):
-            files.delete(db.path, digest, db.store.remote)
+
+
+def _delete_doomed(db: Database) -> None:
+    """Delete the files of cleared cases; what fails is tried again next time."""
+    with db.files_lock:
+        waiting = _setting(db, DOOMED) or []
+        left = []
+        for digest in waiting:
+            # Identical files are stored once, so keep any that another case still uses.
+            if db.execute_read_one(
+                "SELECT 1 FROM attachments WHERE sha256 = ? AND removed_at IS NULL LIMIT 1", (digest,)
+            ):
+                continue
+            try:
+                files.delete(db.path, digest, db.store.remote)
+            except Exception:
+                logger.warning("Could not delete an expired file; will try again", exc_info=True)
+                left.append(digest)
+        if waiting != left:
+            _keep(db, DOOMED, left)

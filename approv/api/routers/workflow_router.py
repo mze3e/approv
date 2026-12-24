@@ -302,18 +302,19 @@ def add_attachment(
         raise HTTPException(status_code=422, detail="The file is empty")
     # Refused before anything is stored; checked again below, where it is certain.
     _check_room(db.execute_read_one, instance_id)
-    try:
-        digest = files.save(db.path, content, db.store.remote)
-    except Exception:
-        raise HTTPException(status_code=503, detail="The file could not be stored; try again")
-    with db.transaction() as tx:
-        _check_room(tx.read_one, instance_id)
-        attachment_id = tx.insert("attachments", {
-            "instance_id": instance_id, "name": name, "size": len(content), "sha256": digest,
-            "uploaded_by": current_user.user_id,
-        })
-        # The checksum goes into the audit trail, so a swapped file can be told.
-        _note(tx, instance, current_user, "Attached a file", f"{name} (sha256 {digest})")
+    with db.files_lock:  # retention must not remove the file before its row is saved
+        try:
+            digest = files.save(db.path, content, db.store.remote)
+        except Exception:
+            raise HTTPException(status_code=503, detail="The file could not be stored; try again")
+        with db.transaction() as tx:
+            _check_room(tx.read_one, instance_id)
+            attachment_id = tx.insert("attachments", {
+                "instance_id": instance_id, "name": name, "size": len(content), "sha256": digest,
+                "uploaded_by": current_user.user_id,
+            })
+            # The checksum goes into the audit trail, so a swapped file can be told.
+            _note(tx, instance, current_user, "Attached a file", f"{name} (sha256 {digest})")
     return {"attachment_id": attachment_id}
 
 

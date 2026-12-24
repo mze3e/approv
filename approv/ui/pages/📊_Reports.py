@@ -35,7 +35,8 @@ builtin = {r["key"]: r for r in catalogue["builtin"]}
 def fetch(sql: str) -> pd.DataFrame:
     result = client.run_report(sql, as_of)
     if result["more"]:
-        st.caption("Only the first rows are shown. Download the report for all of them.")
+        st.caption("Only the first 2,000 rows are shown. A download holds up to 200,000; "
+                   "narrow the query if there are more.")
     return pd.DataFrame(result["rows"], columns=result["columns"])
 
 
@@ -58,6 +59,8 @@ with dashboard:
         stuck = fetch(builtin["stuck"]["sql"])
         late = fetch(builtin["overdue"]["sql"])
         workload = fetch(builtin["workload"]["sql"])
+        # Counted apart, because the list below is cut off when long.
+        overdue = fetch("SELECT count(*) AS n FROM tasks WHERE status = 'open' AND overdue")["n"][0]
     except Exception as e:
         st.error(f"Could not run the dashboard: {e}")
     else:
@@ -68,7 +71,7 @@ with dashboard:
             figures[0].metric("Cases", int(cycle["started"].sum()))
             figures[1].metric("Running", int(cycle["running"].sum()))
             figures[2].metric("Completed", int(cycle["completed"].sum()))
-            figures[3].metric("Overdue tasks", len(late))
+            figures[3].metric("Overdue tasks", int(overdue))
 
             st.subheader(builtin["stuck"]["name"])
             st.caption("Total hours cases have waited at each step. The longest bar is the place to look first.")

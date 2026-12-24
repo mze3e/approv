@@ -11,6 +11,7 @@ import os
 import secrets
 import shutil
 import tempfile
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -317,6 +318,9 @@ class Database:
         self.path: Path | None = None
         # True while a save is on this server but not yet in its remote.
         self.unconfirmed = False
+        # Held while attached files are added, copied or removed, so that a
+        # backup never loses a file it has just listed, nor an upload its file.
+        self.files_lock = threading.RLock()
 
     def open(self, path: str | os.PathLike | None = None, remote: str | None = None) -> None:
         """Open the store, creating it and its tables if needed."""
@@ -406,14 +410,15 @@ class Database:
 
     def backup(self, destination: str) -> int:
         """Copy the store to a folder or ``s3://`` URL; return the copy number."""
-        endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
-        # A server recovered from storage may not have every file yet. Fetch them
-        # first, so a backup either holds them all or fails.
-        for row in self.execute_read("SELECT sha256 FROM attachments WHERE removed_at IS NULL"):
-            files.load(self.path, row["sha256"], self.store.remote)
-        number = self.store.backup(destination, endpoint)
-        files.copy_out(self.path, open_remote(destination, endpoint))
-        return number
+        with self.files_lock:
+            endpoint = os.environ.get("APPROV_S3_ENDPOINT") or None
+            # A server recovered from storage may not have every file yet. Fetch them
+            # first, so a backup either holds them all or fails.
+            for row in self.execute_read("SELECT sha256 FROM attachments WHERE removed_at IS NULL"):
+                files.load(self.path, row["sha256"], self.store.remote)
+            number = self.store.backup(destination, endpoint)
+            files.copy_out(self.path, open_remote(destination, endpoint))
+            return number
 
     def export_zip(self) -> bytes:
         """A backup of the store as one file, for download."""
