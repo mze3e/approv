@@ -5,9 +5,7 @@
 With Docker:
 
 ```bash
-git clone https://github.com/mze3e/approv && cd approv
-docker build -t approv .
-docker run -p 127.0.0.1:8501:8501 -v approv-data:/data approv
+docker run --name approv -p 127.0.0.1:8501:8501 -v approv-data:/data ghcr.io/mze3e/approv:2.0
 ```
 
 Or with Python 3.11 or newer:
@@ -22,6 +20,8 @@ Then open http://localhost:8501.
 
 The page is plain HTTP. Both commands above keep it on this computer. To let
 others reach it, put a proxy that provides HTTPS in front.
+
+To move to a newer version later, see [Upgrading](admin-guide.md#upgrading).
 
 ## Set up and try it
 

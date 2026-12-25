@@ -44,8 +44,25 @@ Once a month, restore a backup on another machine or run
 
 ## Upgrading
 
+### The published Docker image
+
+```bash
+docker stop approv
+docker run --rm -v approv-data:/data -v "$PWD":/backup alpine tar czf /backup/approv-data.tgz -C /data .
+docker pull ghcr.io/mze3e/approv:2.0
+docker rm approv
+docker run --name approv -p 127.0.0.1:8501:8501 -v approv-data:/data ghcr.io/mze3e/approv:2.0
+```
+
+Give the last command the same `-e` settings you started with. For a newer minor
+version, change the tag. To go back, stop and remove the container, unpack the
+archive into an empty volume with `tar xzf`, and run the old tag on it. The
+archive holds everything, keys included, so keep it somewhere private.
+
+### From Python or a checkout
+
 1. `approv backup /some/folder` with ApproV stopped.
-2. `git pull`, then `pip install -U .`, or build the image again.
+2. `pip install -U approv`; or from a checkout, `git pull` and `pip install -U .`, or build the image again.
 3. Start it. The data is changed to the new shape on the first start.
 
 People sign in again after upgrading to 2.0. From 1.x, also read
